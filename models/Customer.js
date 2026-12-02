@@ -1,7 +1,6 @@
 const mongoose = require("mongoose");
 
-const stripHiddenSecrets = (doc, ret) => {
-    delete ret.ticketId;
+const stripInternalFields = (doc, ret) => {
     delete ret.qrToken;
     delete ret.__v;
     return ret;
@@ -25,7 +24,9 @@ const customerSchema = new mongoose.Schema(
             unique: true,
             index: true
         },
-        // Strictly hidden from both Staff and Admin responses — embedded only inside the QR image
+        // Unique alphanumeric Ticket ID (e.g. TKT-9K4X7M2P8R)
+        // Excluded by default from Admin & Staff UI list queries (select: false);
+        // Explicitly included ONLY when sharing the QR pass to the customer.
         ticketId: {
             type: String,
             required: true,
@@ -33,7 +34,6 @@ const customerSchema = new mongoose.Schema(
             index: true,
             select: false
         },
-        // Strictly hidden QR payload string
         qrToken: {
             type: String,
             required: true,
@@ -79,8 +79,8 @@ const customerSchema = new mongoose.Schema(
     },
     {
         timestamps: true,
-        toJSON: { transform: stripHiddenSecrets },
-        toObject: { transform: stripHiddenSecrets }
+        toJSON: { transform: stripInternalFields },
+        toObject: { transform: stripInternalFields }
     }
 );
 

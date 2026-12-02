@@ -4,7 +4,11 @@ const Admin = require("../models/Admin");
 const Staff = require("../models/Staff");
 const Counter = require("../models/Counter");
 const Customer = require("../models/Customer");
-const { formatCustomerId, generateCustomerQr } = require("../utils/generateQr");
+const {
+    formatCustomerId,
+    generateCustomerQr,
+    buildSharePayload
+} = require("../utils/generateQr");
 
 const signAdminToken = (id) => {
     return jwt.sign(
@@ -461,7 +465,7 @@ const createCustomerAdmin = async (req, res) => {
 
         const seq = await Counter.getNextSequence("customer_seq");
         const customerId = formatCustomerId(seq);
-        const { ticketId, qrToken, qrCodeImage } = await generateCustomerQr();
+        const { ticketId, qrToken, qrCodeImage } = await generateCustomerQr(Customer);
 
         const customer = await Customer.create({
             serialNumber: seq,
@@ -474,7 +478,6 @@ const createCustomerAdmin = async (req, res) => {
             createdByAdmin: req.admin._id
         });
 
-        // Notice: ticketId and qrToken are intentionally NEVER included in response
         return res.status(201).json({
             success: true,
             message: "Customer pass created successfully",
@@ -488,7 +491,8 @@ const createCustomerAdmin = async (req, res) => {
                 scannedAt: customer.scannedAt,
                 createdBy: customer.createdBy,
                 createdAt: customer.createdAt
-            }
+            },
+            share: buildSharePayload(customer, ticketId)
         });
     } catch (error) {
         return res.status(500).json({

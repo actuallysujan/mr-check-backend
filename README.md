@@ -9,9 +9,10 @@ Customer QR Pass Generation & One-Time Entry Verification API with **Admin + Sta
 1. **Two Login Screens**:
    - **Admin Login**: `POST /api/admin/login` (seeded automatically from `ADMIN_EMAIL` & `ADMIN_PASSWORD` in `.env` — no public register API).
    - **Staff Login**: `POST /api/staff/login` (direct staff self-registration is disabled — **only Admin** can create or delete Staff accounts).
-2. **`ticketId` & `qrToken` Strictly Hidden**:
-   - Every customer pass generates a cryptographically unique `ticketId` (`crypto.randomUUID()`) embedded **only inside the QR image**.
-   - Neither `ticketId` nor `qrToken` is **ever returned** in API JSON responses to **Staff OR Admin** (`select: false` + `toJSON` strip). Only `customerId` (`CUST-0001`) and `qrCodeImage` (`data:image/png;base64,...`) are returned.
+2. **Unique Alphanumeric `ticketId` — Sent With QR When Sharing, Hidden on Admin/Staff UI**:
+   - Every customer pass generates a unique complex uppercase alphanumeric `ticketId` (e.g. `TKT-9K4X7M2P8R`), encoded inside the QR image.
+   - **Not shown on Admin or Staff UI screens**: `GET /api/customers/next-ids`, `GET /api/customers`, `GET /api/customers/:id`, `GET /api/admin/customers`, `GET /api/admin/staff/:staffId/customers`, and `POST /api/customers/scan` exclude `ticketId` so it never displays on Staff or Admin forms/tables.
+   - **Included when sharing with the customer**: `POST /api/customers` (inside `share`) and `GET /api/customers/:id/share` return `{ customerName, customerId, ticketId, qrCodeImage, shareText }` so when Staff shares the QR to the customer (WhatsApp / Share Sheet), the customer receives both the QR image and their alphanumeric `ticketId`.
 3. **Role Permissions**:
    - **Admin**: Create/view/delete Staff, view all customers under any Staff (`?status=scanned|pending`), create/delete customer passes, view global stats.
    - **Staff**: Create customer pass, share QR (`qrCodeImage` / `qr.png`), view their own created customer list (cannot see other staff's lists, **cannot delete**), and scan QR passes (`1st scan` → Entry Granted, `2nd+ scan` → Already Scanned / Entry Denied).
@@ -74,8 +75,10 @@ ADMIN_PASSWORD=admin123
 
 - **`GET /api/customers/next-ids`** — Preview next sequential Customer ID (`{ nextSerialNumber: 1, nextCustomerId: "CUST-0001" }`). `ticketId` is hidden.
 - **`POST /api/customers`** — Create customer pass (`{ "name": "Customer Name" }`).
-  - Returns `{ id, serialNumber, name, customerId, qrCodeImage, isScanned, scannedAt, createdAt }` (**never** exposes `ticketId` or `qrToken`).
-- **`GET /api/customers`** — Staff sees **only** passes they created (`?status=pending|scanned&search=...&includeQrImage=false`).
+  - `customer` object (for UI): `{ id, serialNumber, name, customerId, qrCodeImage, isScanned, scannedAt, createdAt }` (no `ticketId` on UI).
+  - `share` object (to send to customer with QR): `{ customerName, customerId, ticketId: "TKT-9K4X7M2P8R", qrCodeImage, shareText }`.
+- **`GET /api/customers/:id/share`** — Fetch `{ customerName, customerId, ticketId, qrCodeImage, shareText }` whenever Staff taps Share to send/re-send the QR + Ticket ID to the customer.
+- **`GET /api/customers`** — Staff sees **only** passes they created (`?status=pending|scanned&search=...&includeQrImage=false`; `ticketId` excluded from UI list).
 - **`GET /api/customers/stats`** — Staff's pass & scan counts (`{ total, pendingEntry, entered, addedToday, totalScannedByMe, scannedByMeToday }`).
 - **`GET /api/customers/:id`** — Single customer details + `qrCodeImage` to re-share QR (by `_id` or `CUST-0001`).
 - **`GET /api/customers/:id/qr.png`** — Direct `image/png` QR file stream (`CUST-0001-qr.png`).

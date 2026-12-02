@@ -3,6 +3,7 @@ const {
     getNextIds,
     getDashboardStats,
     createCustomer,
+    getCustomerSharePayload,
     getCustomers,
     getCustomerById,
     getCustomerQrPng,
@@ -14,13 +15,14 @@ const { protect, protectAdmin } = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
-// Staff & Admin routes (create pass, share QR, view own created passes, scan QR)
+// Staff & Admin routes (create pass, share QR + ticketId to customer, view own created passes, scan QR)
 router.get("/next-ids", protect, getNextIds);
 router.get("/stats", protect, getDashboardStats);
 router.post("/verify", protect, verifyCustomerQr);
 router.post("/scan", protect, scanCustomerQr);
 router.post("/", protect, createCustomer);
 router.get("/", protect, getCustomers);
+router.get("/:id/share", protect, getCustomerSharePayload);
 router.get("/:id/qr.png", protect, getCustomerQrPng);
 router.get("/:id", protect, getCustomerById);
 

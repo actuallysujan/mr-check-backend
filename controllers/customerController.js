@@ -2,9 +2,12 @@ const mongoose = require("mongoose");
 const QRCode = require("qrcode");
 const Counter = require("../models/Counter");
 const Customer = require("../models/Customer");
-const { formatCustomerId, generateCustomerQr } = require("../utils/generateQr");
+const {
+    formatCustomerId,
+    generateCustomerQr,
+    buildSharePayload
+} = require("../utils/generateQr");
 
-// Lookup by Mongo _id or sequential customerId (CUST-0001) — never exposes ticketId
 const buildCustomerLookupQuery = (id) => {
     if (mongoose.Types.ObjectId.isValid(id)) {
         return { _id: id };
@@ -14,7 +17,7 @@ const buildCustomerLookupQuery = (id) => {
 };
 
 // GET /api/customers/next-ids
-// Preview next sequential Customer ID for the opening form (ticketId is hidden)
+// Preview next sequential Customer ID for the opening form (ticketId is NOT shown on UI while generating)
 const getNextIds = async (req, res) => {
     try {
         const counter = await Counter.findById("customer_seq");
@@ -36,7 +39,6 @@ const getNextIds = async (req, res) => {
 };
 
 // GET /api/customers/stats
-// Staff gets stats for passes they created (+ scans they performed); Admin gets global stats
 const getDashboardStats = async (req, res) => {
     try {
         const startOfToday = new Date();
@@ -99,7 +101,9 @@ const getDashboardStats = async (req, res) => {
 };
 
 // POST /api/customers
-// Body: { name } -> auto-generates sequential customerId, hidden unique ticketId & qrToken, and returns qrCodeImage
+// Body: { name }
+// - customer object omits ticketId (so Staff/Admin UI does not display it)
+// - share object includes alphanumeric ticketId + qrCodeImage + shareText to send directly to the customer
 const createCustomer = async (req, res) => {
     try {
         const { name } = req.body;
@@ -113,7 +117,7 @@ const createCustomer = async (req, res) => {
 
         const seq = await Counter.getNextSequence("customer_seq");
         const customerId = formatCustomerId(seq);
-        const { ticketId, qrToken, qrCodeImage } = await generateCustomerQr();
+        const { ticketId, qrToken, qrCodeImage } = await generateCustomerQr(Customer);
 
         const customer = await Customer.create({
             serialNumber: seq,
@@ -126,7 +130,6 @@ const createCustomer = async (req, res) => {
             createdByAdmin: req.role === "admin" && req.admin ? req.admin._id : null
         });
 
-        // ticketId and qrToken are NEVER exposed to Staff or Admin
         return res.status(201).json({
             success: true,
             message: "Customer pass created and QR generated successfully",
@@ -139,7 +142,9 @@ const createCustomer = async (req, res) => {
                 isScanned: customer.isScanned,
                 scannedAt: customer.scannedAt,
                 createdAt: customer.createdAt
-            }
+            },
+            // Sent ONLY for sharing to the customer alongside the QR (do not display ticketId on Staff/Admin UI)
+            share: buildSharePayload(customer, ticketId)
         });
     } catch (error) {
         return res.status(500).json({
@@ -150,8 +155,39 @@ const createCustomer = async (req, res) => {
     }
 };
 
+// GET /api/customers/:id/share
+// Dedicated endpoint when Staff taps "Share" on a customer pass: returns QR + alphanumeric ticketId + shareText
+const getCustomerSharePayload = async (req, res) => {
+    try {
+        const query = buildCustomerLookupQuery(req.params.id);
+        if (req.role === "staff") {
+            query.createdBy = req.staff._id;
+        }
+
+        const customer = await Customer.findOne(query).select("+ticketId");
+
+        if (!customer) {
+            return res.status(404).json({
+                success: false,
+                message: "Customer not found"
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            share: buildSharePayload(customer, customer.ticketId)
+        });
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: "Failed to prepare share payload",
+            error: error.message
+        });
+    }
+};
+
 // GET /api/customers
-// Staff sees ONLY customers they created (to view status & re-share QR). Admin sees all (or ?staffId=...).
+// Staff sees ONLY customers they created; ticketId is excluded from UI list responses
 const getCustomers = async (req, res) => {
     try {
         const { status, search, sort, includeQrImage, page, limit, staffId } = req.query;
@@ -228,7 +264,7 @@ const getCustomers = async (req, res) => {
 };
 
 // GET /api/customers/:id
-// Staff can view customers they created (including qrCodeImage to re-share); Admin can view any. ticketId is hidden.
+// UI detail view — excludes ticketId (use GET /api/customers/:id/share when sharing to customer)
 const getCustomerById = async (req, res) => {
     try {
         const query = buildCustomerLookupQuery(req.params.id);
@@ -261,7 +297,6 @@ const getCustomerById = async (req, res) => {
 };
 
 // GET /api/customers/:id/qr.png
-// Streams PNG QR image directly (filename uses customerId, never ticketId)
 const getCustomerQrPng = async (req, res) => {
     try {
         const query = buildCustomerLookupQuery(req.params.id);
@@ -300,7 +335,6 @@ const getCustomerQrPng = async (req, res) => {
 };
 
 // POST /api/customers/verify
-// Optional read-only check of a scanned QR payload before consuming the scan (never exposes ticketId)
 const verifyCustomerQr = async (req, res) => {
     try {
         const rawInput = req.body.qrToken || req.body.code || req.body.ticketId;
@@ -315,9 +349,14 @@ const verifyCustomerQr = async (req, res) => {
         }
 
         const scannedCode = String(rawInput).trim();
+        const upperCode = scannedCode.toUpperCase();
 
         const customer = await Customer.findOne({
-            $or: [{ qrToken: scannedCode }, { ticketId: scannedCode }]
+            $or: [
+                { ticketId: upperCode },
+                { qrToken: scannedCode },
+                { qrToken: upperCode }
+            ]
         })
             .select("-qrCodeImage")
             .populate("scannedBy", "name email")
@@ -367,7 +406,6 @@ const verifyCustomerQr = async (req, res) => {
 // Primary 1-step QR scanner API:
 // - 1st scan -> atomically marks isScanned=true & grants entry (200 OK)
 // - 2nd+ scan -> rejects as ALREADY_SCANNED (409 Conflict)
-// Never returns ticketId or qrToken in response.
 const scanCustomerQr = async (req, res) => {
     try {
         const rawInput = req.body.qrToken || req.body.code || req.body.ticketId;
@@ -382,9 +420,14 @@ const scanCustomerQr = async (req, res) => {
         }
 
         const scannedCode = String(rawInput).trim();
+        const upperCode = scannedCode.toUpperCase();
 
         const existing = await Customer.findOne({
-            $or: [{ qrToken: scannedCode }, { ticketId: scannedCode }]
+            $or: [
+                { ticketId: upperCode },
+                { qrToken: scannedCode },
+                { qrToken: upperCode }
+            ]
         });
 
         if (!existing) {
@@ -397,7 +440,6 @@ const scanCustomerQr = async (req, res) => {
             });
         }
 
-        // Atomic one-time claim
         const claimedCustomer = await Customer.findOneAndUpdate(
             { _id: existing._id, isScanned: false },
             {
@@ -481,6 +523,7 @@ module.exports = {
     getNextIds,
     getDashboardStats,
     createCustomer,
+    getCustomerSharePayload,
     getCustomers,
     getCustomerById,
     getCustomerQrPng,
