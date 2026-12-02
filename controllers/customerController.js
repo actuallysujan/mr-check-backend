@@ -334,30 +334,39 @@ const getCustomerQrPng = async (req, res) => {
     }
 };
 
+const buildTicketScanMatchQuery = (rawInput) => {
+    const cleaned = String(rawInput).trim();
+    const compactUpper = cleaned.replace(/\s+/g, "").toUpperCase();
+    const withPrefix = compactUpper.startsWith("TKT-")
+        ? compactUpper
+        : `TKT-${compactUpper}`;
+
+    return {
+        $or: [
+            { ticketId: compactUpper },
+            { ticketId: withPrefix },
+            { qrToken: cleaned },
+            { qrToken: compactUpper },
+            { qrToken: withPrefix }
+        ]
+    };
+};
+
 // POST /api/customers/verify
 const verifyCustomerQr = async (req, res) => {
     try {
-        const rawInput = req.body.qrToken || req.body.code || req.body.ticketId;
+        const rawInput = req.body.ticketId || req.body.qrToken || req.body.code;
 
         if (!rawInput || !String(rawInput).trim()) {
             return res.status(400).json({
                 success: false,
                 status: "MISSING_CODE",
                 entryAllowed: false,
-                message: "Scanned QR code is required"
+                message: "QR code or Ticket ID is required"
             });
         }
 
-        const scannedCode = String(rawInput).trim();
-        const upperCode = scannedCode.toUpperCase();
-
-        const customer = await Customer.findOne({
-            $or: [
-                { ticketId: upperCode },
-                { qrToken: scannedCode },
-                { qrToken: upperCode }
-            ]
-        })
+        const customer = await Customer.findOne(buildTicketScanMatchQuery(rawInput))
             .select("-qrCodeImage")
             .populate("scannedBy", "name email")
             .populate("createdBy", "name email");
@@ -403,32 +412,24 @@ const verifyCustomerQr = async (req, res) => {
 };
 
 // POST /api/customers/scan
-// Primary 1-step QR scanner API:
-// - 1st scan -> atomically marks isScanned=true & grants entry (200 OK)
-// - 2nd+ scan -> rejects as ALREADY_SCANNED (409 Conflict)
+// Primary 1-step QR scanner & manual Ticket ID entry API:
+// - Accepts { ticketId } (manual entry) OR { qrToken } / { code } (camera scan)
+// - 1st scan/entry -> atomically marks isScanned=true & grants entry (200 OK)
+// - 2nd+ scan/entry -> rejects as ALREADY_SCANNED (409 Conflict)
 const scanCustomerQr = async (req, res) => {
     try {
-        const rawInput = req.body.qrToken || req.body.code || req.body.ticketId;
+        const rawInput = req.body.ticketId || req.body.qrToken || req.body.code;
 
         if (!rawInput || !String(rawInput).trim()) {
             return res.status(400).json({
                 success: false,
                 status: "MISSING_CODE",
                 entryAllowed: false,
-                message: "Scanned QR code is required"
+                message: "QR code or Ticket ID is required"
             });
         }
 
-        const scannedCode = String(rawInput).trim();
-        const upperCode = scannedCode.toUpperCase();
-
-        const existing = await Customer.findOne({
-            $or: [
-                { ticketId: upperCode },
-                { qrToken: scannedCode },
-                { qrToken: upperCode }
-            ]
-        });
+        const existing = await Customer.findOne(buildTicketScanMatchQuery(rawInput));
 
         if (!existing) {
             return res.status(404).json({
