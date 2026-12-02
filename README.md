@@ -1,221 +1,87 @@
 # MR Check Backend
 
-Customer QR Ticket Generation & One-Time Entry Verification API built with **Node.js, Express 5, and MongoDB (Mongoose)**.
+Customer QR Pass Generation & One-Time Entry Verification API with **Admin + Staff** role separation.
 
 ---
 
-## Deployment Checklist (Render / Railway / Koyeb / VPS)
+## Key Security & Role Rules
 
-1. **Build Command**: `npm install`
-2. **Start Command**: `npm start`
-3. **Node Version**: `>= 20.19.0` (configured in `package.json` `engines`)
-4. **Environment Variables**:
-   - `MONGO_URI` — Your MongoDB Atlas `mongodb+srv://...` connection string
-   - `JWT_SECRET` — Strong secret string for signing Staff JWT tokens
-   - `JWT_EXPIRES_IN` — Optional (default: `30d`)
-   - `PORT` — Optional (cloud platforms inject this automatically; default: `5000`)
-5. **MongoDB Atlas Network Access**: Ensure `0.0.0.0/0` (Allow Access from Anywhere) is added in **MongoDB Atlas → Network Access** so your cloud server IP can connect.
+1. **Two Login Screens**:
+   - **Admin Login**: `POST /api/admin/login` (seeded automatically from `ADMIN_EMAIL` & `ADMIN_PASSWORD` in `.env` — no public register API).
+   - **Staff Login**: `POST /api/staff/login` (direct staff self-registration is disabled — **only Admin** can create or delete Staff accounts).
+2. **`ticketId` & `qrToken` Strictly Hidden**:
+   - Every customer pass generates a cryptographically unique `ticketId` (`crypto.randomUUID()`) embedded **only inside the QR image**.
+   - Neither `ticketId` nor `qrToken` is **ever returned** in API JSON responses to **Staff OR Admin** (`select: false` + `toJSON` strip). Only `customerId` (`CUST-0001`) and `qrCodeImage` (`data:image/png;base64,...`) are returned.
+3. **Role Permissions**:
+   - **Admin**: Create/view/delete Staff, view all customers under any Staff (`?status=scanned|pending`), create/delete customer passes, view global stats.
+   - **Staff**: Create customer pass, share QR (`qrCodeImage` / `qr.png`), view their own created customer list (cannot see other staff's lists, **cannot delete**), and scan QR passes (`1st scan` → Entry Granted, `2nd+ scan` → Already Scanned / Entry Denied).
+
+---
+
+## Render / Cloud Environment Variables
+
+Set these in **Render → Environment**:
+```env
+MONGO_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/
+JWT_SECRET=your_strong_production_secret
+JWT_EXPIRES_IN=30d
+ADMIN_NAME=Main Admin
+ADMIN_EMAIL=admin@mrcheck.com
+ADMIN_PASSWORD=admin123
+```
+*(Change `ADMIN_EMAIL` and `ADMIN_PASSWORD` to your desired production admin credentials before first deploy!)*
 
 ---
 
 ## Complete API Reference
 
-**Base URL**: `https://<your-deployed-domain>` (or `http://localhost:5000` locally)
+### 1. Admin APIs (`/api/admin`)
 
-All `/api/customers/*` routes and `/api/staff/me` require the header:
-```http
-Authorization: Bearer <token>
-```
+#### `POST /api/admin/login` *(Public)*
+- **Body**: `{ "email": "admin@mrcheck.com", "password": "admin123" }`
+- **Response**: `{ "success": true, "token": "<admin_jwt>", "admin": { "id", "name", "email", "role": "admin" } }`
 
----
+*(All endpoints below require `Authorization: Bearer <admin_jwt>`)*
 
-### 1. Health Check
-
-#### `GET /` & `GET /api/health`
-Checks if the server is online.
-- **Response (`200 OK`)**:
-  ```json
-  {
-    "success": true,
-    "status": "ok",
-    "timestamp": "2026-12-02T05:25:00.000Z"
-  }
-  ```
-
----
-
-### 2. Staff Auth APIs (Direct Register & Login — No Admin Layer)
-
-*(Mounted at `/api/staff` and aliased at `/api/auth`)*
-
-#### `POST /api/staff/register`
-Directly registers a staff account and returns a JWT token immediately.
-- **Body**:
-  ```json
-  {
-    "name": "Sujan",
-    "email": "staff@example.com",
-    "password": "password123"
-  }
-  ```
-- **Response (`201 Created`)**:
-  ```json
-  {
-    "success": true,
-    "message": "Staff registered successfully",
-    "token": "<jwt_token>",
-    "staff": {
-      "id": "6b0f...",
-      "name": "Sujan",
-      "email": "staff@example.com"
-    }
-  }
-  ```
-
-#### `POST /api/staff/login`
-Logs in an existing staff member with email & password.
-- **Body**:
-  ```json
-  {
-    "email": "staff@example.com",
-    "password": "password123"
-  }
-  ```
-- **Response (`200 OK`)**:
-  ```json
-  {
-    "success": true,
-    "message": "Login successful",
-    "token": "<jwt_token>",
-    "staff": {
-      "id": "6b0f...",
-      "name": "Sujan",
-      "email": "staff@example.com"
-    }
-  }
-  ```
-
-#### `GET /api/staff/me` *(Protected)*
-Returns the currently logged-in staff profile.
+- **`GET /api/admin/me`** — Current Admin profile.
+- **`GET /api/admin/stats`** — Global dashboard counts (`{ totalStaff, totalCustomers, pendingEntry, entered, addedToday, scannedToday }`).
+- **`POST /api/admin/staff`** — Create a Staff account (`{ "name": "Rahul", "email": "staff@example.com", "password": "password123" }`).
+- **`GET /api/admin/staff`** — List all Staff accounts with per-staff breakdown (`{ totalCustomers, pendingEntry, entered, scansPerformed }`).
+- **`DELETE /api/admin/staff/:staffId`** — Delete a Staff account (pass `?deleteCustomers=true` to also delete passes created by that staff).
+- **`GET /api/admin/staff/:staffId/customers`** — View all customers under a specific Staff login.
+  - Filter by scan status: `?status=pending` or `?status=scanned`
+  - Search by name or `customerId`: `?search=CUST-0001`
+  - Fast list without Base64 image: `?includeQrImage=false`
+- **`GET /api/admin/customers`** — View all customers across all staff (`?staffId=<id>&status=pending|scanned&search=...&page=1&limit=50`).
+- **`POST /api/admin/customers`** — Admin create customer pass (`{ "name": "Customer Name", "staffId": "<optional_staff_id>" }`) — `ticketId` hidden.
+- **`DELETE /api/admin/customers/:id`** — Delete any customer pass by `_id` or `CUST-0001`.
 
 ---
 
-### 3. Opening Screen — Add Customer & Share QR
+### 2. Staff Auth APIs (`/api/staff`)
 
-#### `GET /api/customers/next-ids` *(Protected)*
-Peeks at the upcoming auto-generated sequential IDs to display in read-only form fields before submitting.
-- **Response (`200 OK`)**:
-  ```json
-  {
-    "success": true,
-    "nextSerialNumber": 1,
-    "nextCustomerId": "CUST-0001",
-    "nextTicketId": "TKT-0001"
-  }
-  ```
-
-#### `POST /api/customers` *(Protected)*
-Takes **only `name`**, auto-generates sequential `customerId` & `ticketId`, and returns both `qrToken` and Base64 `qrCodeImage` (`data:image/png;base64,...`) ready to share with the customer. Has **no expiry**, so the customer can return 2–3+ weeks later.
-- **Body**:
-  ```json
-  {
-    "name": "Rahul Sharma"
-  }
-  ```
-- **Response (`201 Created`)**:
-  ```json
-  {
-    "success": true,
-    "message": "Customer added and QR generated successfully",
-    "customer": {
-      "id": "6b0f...",
-      "serialNumber": 1,
-      "name": "Rahul Sharma",
-      "customerId": "CUST-0001",
-      "ticketId": "TKT-0001",
-      "qrToken": "MRC-TKT-0001-D80E6ED6B2A51BD9",
-      "qrCodeImage": "data:image/png;base64,iVBORw0KGgoAAA...",
-      "isScanned": false,
-      "scannedAt": null,
-      "createdAt": "2026-12-02T05:25:00.000Z"
-    }
-  }
-  ```
+- **`POST /api/staff/login`** *(Public)*
+  - **Body**: `{ "email": "staff@example.com", "password": "password123" }`
+  - **Response**: `{ "success": true, "token": "<staff_jwt>", "staff": { "id", "name", "email", "role": "staff" } }`
+- **`GET /api/staff/me`** *(Requires Staff Bearer token)* — Logged-in staff profile.
+- *(Note: `POST /api/staff/register` returns `403 Forbidden` — only Admin can create staff.)*
 
 ---
 
-### 4. Scanner Screen — Scan QR & Grant One-Time Entry
+### 3. Staff Pass & QR Scanner APIs (`/api/customers`)
 
-#### `POST /api/customers/scan` *(Protected — Primary Scanner Endpoint)*
-Scans the customer's QR code (`qrToken`, or manual `ticketId` fallback).
-- **Body**:
-  ```json
-  {
-    "qrToken": "MRC-TKT-0001-D80E6ED6B2A51BD9"
-  }
-  ```
-- **1st Scan (`200 OK` — Entry Granted)**:
-  ```json
-  {
-    "success": true,
-    "status": "ENTRY_GRANTED",
-    "entryAllowed": true,
-    "isFirstScan": true,
-    "message": "First scan verified. Welcome Rahul Sharma — Entry Granted!",
-    "customer": {
-      "_id": "6b0f...",
-      "serialNumber": 1,
-      "name": "Rahul Sharma",
-      "customerId": "CUST-0001",
-      "ticketId": "TKT-0001",
-      "isScanned": true,
-      "scannedAt": "2026-12-20T14:10:00.000Z",
-      "scannedBy": {
-        "_id": "6b0f...",
-        "name": "Sujan",
-        "email": "staff@example.com"
-      }
-    }
-  }
-  ```
-- **2nd+ Scan (`409 Conflict` — Already Used / Entry Denied)**:
-  ```json
-  {
-    "success": false,
-    "status": "ALREADY_SCANNED",
-    "entryAllowed": false,
-    "isFirstScan": false,
-    "message": "QR code has already been scanned earlier. Entry Denied!",
-    "scannedAt": "2026-12-20T14:10:00.000Z",
-    "customer": { ... }
-  }
-  ```
-- **Invalid / Unknown QR (`404 Not Found`)**:
-  ```json
-  {
-    "success": false,
-    "status": "INVALID_QR",
-    "entryAllowed": false,
-    "isFirstScan": false,
-    "message": "Invalid QR code. No matching ticket found."
-  }
-  ```
+*(Requires `Authorization: Bearer <staff_jwt>` — Admin token also accepted)*
 
-#### `POST /api/customers/verify` *(Protected — Optional Read-Only Preview)*
-Checks if a `qrToken` is valid (`VALID_UNUSED` vs `ALREADY_SCANNED` vs `INVALID_QR`) **without** marking it scanned yet.
-
----
-
-### 5. Customer List, Stats, Re-Share QR & Delete
-
-- **`GET /api/customers/stats`** *(Protected)* — Returns `{ total, pendingEntry, entered, addedToday, scannedToday }`.
-- **`GET /api/customers`** *(Protected)* — Lists all customers.
-  - Optional query params:
-    - `?status=pending` or `?status=scanned`
-    - `?search=Rahul` (searches `name`, `customerId`, `ticketId`)
-    - `?sort=desc` (default, newest first) or `?sort=asc`
-    - `?includeQrImage=false` (omits Base64 image from list payload for faster loading)
-    - `?page=1&limit=50` (optional pagination)
-- **`GET /api/customers/:id`** *(Protected)* — Fetch single customer (by Mongo `_id`, `CUST-0001`, or `TKT-0001`) including `qrCodeImage` to view or re-share QR.
-- **`GET /api/customers/:id/qr.png`** *(Protected)* — Returns raw `image/png` QR file directly.
-- **`DELETE /api/customers/:id`** *(Protected)* — Deletes a customer entry (accepts `_id`, `CUST-0001`, or `TKT-0001`).
+- **`GET /api/customers/next-ids`** — Preview next sequential Customer ID (`{ nextSerialNumber: 1, nextCustomerId: "CUST-0001" }`). `ticketId` is hidden.
+- **`POST /api/customers`** — Create customer pass (`{ "name": "Customer Name" }`).
+  - Returns `{ id, serialNumber, name, customerId, qrCodeImage, isScanned, scannedAt, createdAt }` (**never** exposes `ticketId` or `qrToken`).
+- **`GET /api/customers`** — Staff sees **only** passes they created (`?status=pending|scanned&search=...&includeQrImage=false`).
+- **`GET /api/customers/stats`** — Staff's pass & scan counts (`{ total, pendingEntry, entered, addedToday, totalScannedByMe, scannedByMeToday }`).
+- **`GET /api/customers/:id`** — Single customer details + `qrCodeImage` to re-share QR (by `_id` or `CUST-0001`).
+- **`GET /api/customers/:id/qr.png`** — Direct `image/png` QR file stream (`CUST-0001-qr.png`).
+- **`POST /api/customers/scan`** — Scan QR code from camera (`{ "qrToken": "<scanned_qr_value>" }`; also accepts `{ "code": "..." }`):
+  - **1st Scan (`200 OK`)**: `status: "ENTRY_GRANTED"`, `entryAllowed: true`, `isFirstScan: true`.
+  - **2nd+ Scan (`409 Conflict`)**: `status: "ALREADY_SCANNED"`, `entryAllowed: false`, `isFirstScan: false`, plus previous `scannedAt`.
+  - **Invalid QR (`404 Not Found`)**: `status: "INVALID_QR"`, `entryAllowed: false`.
+- **`POST /api/customers/verify`** — Optional read-only QR check (`VALID_UNUSED` vs `ALREADY_SCANNED`) without consuming the scan.
+- **`DELETE /api/customers/:id`** — **Admin ONLY** (`403 Forbidden` for Staff).

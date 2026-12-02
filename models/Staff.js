@@ -21,6 +21,11 @@ const staffSchema = new mongoose.Schema(
             required: [true, "Password is required"],
             minlength: [6, "Password must be at least 6 characters"],
             select: false
+        },
+        createdBy: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Admin",
+            default: null
         }
     },
     { timestamps: true }

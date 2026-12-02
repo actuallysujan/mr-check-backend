@@ -2,45 +2,75 @@ const mongoose = require("mongoose");
 const QRCode = require("qrcode");
 const Counter = require("../models/Counter");
 const Customer = require("../models/Customer");
-const { formatSequentialIds, generateCustomerQr } = require("../utils/generateQr");
+const { formatCustomerId, generateCustomerQr } = require("../utils/generateQr");
 
+// Lookup by Mongo _id or sequential customerId (CUST-0001) — never exposes ticketId
 const buildCustomerLookupQuery = (id) => {
     if (mongoose.Types.ObjectId.isValid(id)) {
         return { _id: id };
     }
     const upper = String(id).trim().toUpperCase();
-    return { $or: [{ customerId: upper }, { ticketId: upper }] };
+    return { customerId: upper };
 };
 
 // GET /api/customers/next-ids
-// Preview next sequential Customer ID & Ticket ID for the opening form
+// Preview next sequential Customer ID for the opening form (ticketId is hidden)
 const getNextIds = async (req, res) => {
     try {
         const counter = await Counter.findById("customer_seq");
         const nextSeq = (counter ? counter.seq : 0) + 1;
-        const { customerId, ticketId } = formatSequentialIds(nextSeq);
+        const customerId = formatCustomerId(nextSeq);
 
         return res.status(200).json({
             success: true,
             nextSerialNumber: nextSeq,
-            nextCustomerId: customerId,
-            nextTicketId: ticketId
+            nextCustomerId: customerId
         });
     } catch (error) {
         return res.status(500).json({
             success: false,
-            message: "Failed to fetch next IDs",
+            message: "Failed to fetch next Customer ID",
             error: error.message
         });
     }
 };
 
 // GET /api/customers/stats
-// Dashboard summary counts
+// Staff gets stats for passes they created (+ scans they performed); Admin gets global stats
 const getDashboardStats = async (req, res) => {
     try {
         const startOfToday = new Date();
         startOfToday.setHours(0, 0, 0, 0);
+
+        if (req.role === "staff") {
+            const staffFilter = { createdBy: req.staff._id };
+            const [total, entered, addedToday, totalScannedByMe, scannedByMeToday] =
+                await Promise.all([
+                    Customer.countDocuments(staffFilter),
+                    Customer.countDocuments({ ...staffFilter, isScanned: true }),
+                    Customer.countDocuments({
+                        ...staffFilter,
+                        createdAt: { $gte: startOfToday }
+                    }),
+                    Customer.countDocuments({ scannedBy: req.staff._id }),
+                    Customer.countDocuments({
+                        scannedBy: req.staff._id,
+                        scannedAt: { $gte: startOfToday }
+                    })
+                ]);
+
+            return res.status(200).json({
+                success: true,
+                stats: {
+                    total,
+                    pendingEntry: total - entered,
+                    entered,
+                    addedToday,
+                    totalScannedByMe,
+                    scannedByMeToday
+                }
+            });
+        }
 
         const [total, entered, scannedToday, addedToday] = await Promise.all([
             Customer.countDocuments(),
@@ -69,7 +99,7 @@ const getDashboardStats = async (req, res) => {
 };
 
 // POST /api/customers
-// Body: { name } -> auto-generates sequential customerId, ticketId, qrToken, qrCodeImage
+// Body: { name } -> auto-generates sequential customerId, hidden unique ticketId & qrToken, and returns qrCodeImage
 const createCustomer = async (req, res) => {
     try {
         const { name } = req.body;
@@ -82,8 +112,8 @@ const createCustomer = async (req, res) => {
         }
 
         const seq = await Counter.getNextSequence("customer_seq");
-        const { customerId, ticketId } = formatSequentialIds(seq);
-        const { qrToken, qrCodeImage } = await generateCustomerQr(ticketId);
+        const customerId = formatCustomerId(seq);
+        const { ticketId, qrToken, qrCodeImage } = await generateCustomerQr();
 
         const customer = await Customer.create({
             serialNumber: seq,
@@ -92,19 +122,19 @@ const createCustomer = async (req, res) => {
             ticketId,
             qrToken,
             qrCodeImage,
-            createdBy: req.staff ? req.staff._id : null
+            createdBy: req.role === "staff" && req.staff ? req.staff._id : null,
+            createdByAdmin: req.role === "admin" && req.admin ? req.admin._id : null
         });
 
+        // ticketId and qrToken are NEVER exposed to Staff or Admin
         return res.status(201).json({
             success: true,
-            message: "Customer added and QR generated successfully",
+            message: "Customer pass created and QR generated successfully",
             customer: {
                 id: customer._id,
                 serialNumber: customer.serialNumber,
                 name: customer.name,
                 customerId: customer.customerId,
-                ticketId: customer.ticketId,
-                qrToken: customer.qrToken,
                 qrCodeImage: customer.qrCodeImage,
                 isScanned: customer.isScanned,
                 scannedAt: customer.scannedAt,
@@ -114,18 +144,27 @@ const createCustomer = async (req, res) => {
     } catch (error) {
         return res.status(500).json({
             success: false,
-            message: "Failed to create customer",
+            message: "Failed to create customer pass",
             error: error.message
         });
     }
 };
 
 // GET /api/customers
-// Optional query: ?status=pending|scanned & ?search=keyword & ?sort=asc|desc & ?includeQrImage=false & ?page=1&limit=50
+// Staff sees ONLY customers they created (to view status & re-share QR). Admin sees all (or ?staffId=...).
 const getCustomers = async (req, res) => {
     try {
-        const { status, search, sort, includeQrImage, page, limit } = req.query;
+        const { status, search, sort, includeQrImage, page, limit, staffId } = req.query;
         const filter = {};
+        const baseStatsFilter = {};
+
+        if (req.role === "staff") {
+            filter.createdBy = req.staff._id;
+            baseStatsFilter.createdBy = req.staff._id;
+        } else if (staffId && mongoose.Types.ObjectId.isValid(staffId)) {
+            filter.createdBy = staffId;
+            baseStatsFilter.createdBy = staffId;
+        }
 
         if (status === "pending") {
             filter.isScanned = false;
@@ -136,11 +175,7 @@ const getCustomers = async (req, res) => {
         if (search && String(search).trim()) {
             const escaped = String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
             const regex = new RegExp(escaped, "i");
-            filter.$or = [
-                { name: regex },
-                { customerId: regex },
-                { ticketId: regex }
-            ];
+            filter.$or = [{ name: regex }, { customerId: regex }];
         }
 
         const projection = includeQrImage === "false" ? "-qrCodeImage" : "";
@@ -168,8 +203,8 @@ const getCustomers = async (req, res) => {
 
         const [customers, total, entered] = await Promise.all([
             listQuery,
-            Customer.countDocuments(),
-            Customer.countDocuments({ isScanned: true })
+            Customer.countDocuments(baseStatsFilter),
+            Customer.countDocuments({ ...baseStatsFilter, isScanned: true })
         ]);
 
         return res.status(200).json({
@@ -193,10 +228,15 @@ const getCustomers = async (req, res) => {
 };
 
 // GET /api/customers/:id
-// Fetch single customer by Mongo _id, CUST-0001, or TKT-0001 (includes qrCodeImage for sharing)
+// Staff can view customers they created (including qrCodeImage to re-share); Admin can view any. ticketId is hidden.
 const getCustomerById = async (req, res) => {
     try {
-        const customer = await Customer.findOne(buildCustomerLookupQuery(req.params.id))
+        const query = buildCustomerLookupQuery(req.params.id);
+        if (req.role === "staff") {
+            query.createdBy = req.staff._id;
+        }
+
+        const customer = await Customer.findOne(query)
             .populate("scannedBy", "name email")
             .populate("createdBy", "name email");
 
@@ -221,12 +261,15 @@ const getCustomerById = async (req, res) => {
 };
 
 // GET /api/customers/:id/qr.png
-// Returns raw PNG image file of the customer's QR code (handy for direct download/share)
+// Streams PNG QR image directly (filename uses customerId, never ticketId)
 const getCustomerQrPng = async (req, res) => {
     try {
-        const customer = await Customer.findOne(buildCustomerLookupQuery(req.params.id)).select(
-            "ticketId qrToken"
-        );
+        const query = buildCustomerLookupQuery(req.params.id);
+        if (req.role === "staff") {
+            query.createdBy = req.staff._id;
+        }
+
+        const customer = await Customer.findOne(query).select("+qrToken customerId");
 
         if (!customer) {
             return res.status(404).json({
@@ -244,7 +287,7 @@ const getCustomerQrPng = async (req, res) => {
         res.setHeader("Content-Type", "image/png");
         res.setHeader(
             "Content-Disposition",
-            `inline; filename="${customer.ticketId}-qr.png"`
+            `inline; filename="${customer.customerId}-qr.png"`
         );
         return res.status(200).send(pngBuffer);
     } catch (error) {
@@ -257,7 +300,7 @@ const getCustomerQrPng = async (req, res) => {
 };
 
 // POST /api/customers/verify
-// Read-only check of a QR token BEFORE consuming the scan (optional preview step)
+// Optional read-only check of a scanned QR payload before consuming the scan (never exposes ticketId)
 const verifyCustomerQr = async (req, res) => {
     try {
         const rawInput = req.body.qrToken || req.body.code || req.body.ticketId;
@@ -267,27 +310,25 @@ const verifyCustomerQr = async (req, res) => {
                 success: false,
                 status: "MISSING_CODE",
                 entryAllowed: false,
-                message: "QR token is required"
+                message: "Scanned QR code is required"
             });
         }
 
         const scannedCode = String(rawInput).trim();
 
         const customer = await Customer.findOne({
-            $or: [
-                { qrToken: scannedCode },
-                { ticketId: scannedCode.toUpperCase() }
-            ]
+            $or: [{ qrToken: scannedCode }, { ticketId: scannedCode }]
         })
             .select("-qrCodeImage")
-            .populate("scannedBy", "name email");
+            .populate("scannedBy", "name email")
+            .populate("createdBy", "name email");
 
         if (!customer) {
             return res.status(404).json({
                 success: false,
                 status: "INVALID_QR",
                 entryAllowed: false,
-                message: "Invalid QR code. No matching ticket found."
+                message: "Invalid QR code. No matching pass found."
             });
         }
 
@@ -297,7 +338,7 @@ const verifyCustomerQr = async (req, res) => {
                 status: "ALREADY_SCANNED",
                 entryAllowed: false,
                 isFirstScan: false,
-                message: "This QR code has already been used.",
+                message: "This QR pass has already been used.",
                 scannedAt: customer.scannedAt,
                 customer
             });
@@ -308,7 +349,7 @@ const verifyCustomerQr = async (req, res) => {
             status: "VALID_UNUSED",
             entryAllowed: true,
             isFirstScan: true,
-            message: "Valid unused ticket. Ready for entry.",
+            message: "Valid unused pass. Ready for entry.",
             customer
         });
     } catch (error) {
@@ -316,16 +357,17 @@ const verifyCustomerQr = async (req, res) => {
             success: false,
             status: "SERVER_ERROR",
             entryAllowed: false,
-            message: "Error while checking QR code",
+            message: "Error while checking QR pass",
             error: error.message
         });
     }
 };
 
 // POST /api/customers/scan
-// Primary 1-step scanner API:
+// Primary 1-step QR scanner API:
 // - 1st scan -> atomically marks isScanned=true & grants entry (200 OK)
 // - 2nd+ scan -> rejects as ALREADY_SCANNED (409 Conflict)
+// Never returns ticketId or qrToken in response.
 const scanCustomerQr = async (req, res) => {
     try {
         const rawInput = req.body.qrToken || req.body.code || req.body.ticketId;
@@ -335,17 +377,14 @@ const scanCustomerQr = async (req, res) => {
                 success: false,
                 status: "MISSING_CODE",
                 entryAllowed: false,
-                message: "QR token is required for scanning"
+                message: "Scanned QR code is required"
             });
         }
 
         const scannedCode = String(rawInput).trim();
 
         const existing = await Customer.findOne({
-            $or: [
-                { qrToken: scannedCode },
-                { ticketId: scannedCode.toUpperCase() }
-            ]
+            $or: [{ qrToken: scannedCode }, { ticketId: scannedCode }]
         });
 
         if (!existing) {
@@ -354,7 +393,7 @@ const scanCustomerQr = async (req, res) => {
                 status: "INVALID_QR",
                 entryAllowed: false,
                 isFirstScan: false,
-                message: "Invalid QR code. No matching ticket found."
+                message: "Invalid QR code. No matching pass found."
             });
         }
 
@@ -365,13 +404,15 @@ const scanCustomerQr = async (req, res) => {
                 $set: {
                     isScanned: true,
                     scannedAt: new Date(),
-                    scannedBy: req.staff ? req.staff._id : null
+                    scannedBy: req.role === "staff" && req.staff ? req.staff._id : null,
+                    scannedByAdmin: req.role === "admin" && req.admin ? req.admin._id : null
                 }
             },
-            { new: true }
+            { returnDocument: "after" }
         )
             .select("-qrCodeImage")
-            .populate("scannedBy", "name email");
+            .populate("scannedBy", "name email")
+            .populate("createdBy", "name email");
 
         if (claimedCustomer) {
             return res.status(200).json({
@@ -386,14 +427,15 @@ const scanCustomerQr = async (req, res) => {
 
         const alreadyScannedCustomer = await Customer.findById(existing._id)
             .select("-qrCodeImage")
-            .populate("scannedBy", "name email");
+            .populate("scannedBy", "name email")
+            .populate("createdBy", "name email");
 
         return res.status(409).json({
             success: false,
             status: "ALREADY_SCANNED",
             entryAllowed: false,
             isFirstScan: false,
-            message: "QR code has already been scanned earlier. Entry Denied!",
+            message: "QR pass has already been scanned earlier. Entry Denied!",
             scannedAt: alreadyScannedCustomer.scannedAt,
             customer: alreadyScannedCustomer
         });
@@ -408,8 +450,7 @@ const scanCustomerQr = async (req, res) => {
     }
 };
 
-// DELETE /api/customers/:id
-// Delete a customer entry (e.g. accidental typo entry)
+// DELETE /api/customers/:id (Admin ONLY)
 const deleteCustomer = async (req, res) => {
     try {
         const deleted = await Customer.findOneAndDelete(
@@ -425,7 +466,7 @@ const deleteCustomer = async (req, res) => {
 
         return res.status(200).json({
             success: true,
-            message: `Customer ${deleted.name} (${deleted.ticketId}) deleted successfully`
+            message: `Customer ${deleted.name} (${deleted.customerId}) deleted successfully`
         });
     } catch (error) {
         return res.status(500).json({

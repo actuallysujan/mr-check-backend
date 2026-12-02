@@ -3,6 +3,8 @@ const cors = require("cors");
 require("dotenv").config();
 
 const connectDB = require("./config/db");
+const ensureDefaultAdmin = require("./utils/seedAdmin");
+const adminRoutes = require("./routes/adminRoutes");
 const staffRoutes = require("./routes/staffRoutes");
 const customerRoutes = require("./routes/customerRoutes");
 
@@ -27,6 +29,7 @@ app.get("/api/health", (req, res) => {
     });
 });
 
+app.use("/api/admin", adminRoutes);
 app.use("/api/staff", staffRoutes);
 app.use("/api/auth", staffRoutes);
 app.use("/api/customers", customerRoutes);
@@ -50,6 +53,7 @@ const PORT = process.env.PORT || 5000;
 
 const startServer = async () => {
     await connectDB();
+    await ensureDefaultAdmin();
 
     app.listen(PORT, "0.0.0.0", () => {
         console.log(`Server running on http://localhost:${PORT}`);

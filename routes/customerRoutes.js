@@ -10,21 +10,21 @@ const {
     scanCustomerQr,
     deleteCustomer
 } = require("../controllers/customerController");
-const { protect } = require("../middleware/authMiddleware");
+const { protect, protectAdmin } = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
-// All customer & scanner routes require Staff JWT authentication
-router.use(protect);
+// Staff & Admin routes (create pass, share QR, view own created passes, scan QR)
+router.get("/next-ids", protect, getNextIds);
+router.get("/stats", protect, getDashboardStats);
+router.post("/verify", protect, verifyCustomerQr);
+router.post("/scan", protect, scanCustomerQr);
+router.post("/", protect, createCustomer);
+router.get("/", protect, getCustomers);
+router.get("/:id/qr.png", protect, getCustomerQrPng);
+router.get("/:id", protect, getCustomerById);
 
-router.get("/next-ids", getNextIds);
-router.get("/stats", getDashboardStats);
-router.post("/verify", verifyCustomerQr);
-router.post("/scan", scanCustomerQr);
-router.post("/", createCustomer);
-router.get("/", getCustomers);
-router.get("/:id/qr.png", getCustomerQrPng);
-router.get("/:id", getCustomerById);
-router.delete("/:id", deleteCustomer);
+// Delete customer pass is strictly Admin ONLY (Staff receives 403 Forbidden)
+router.delete("/:id", protectAdmin, deleteCustomer);
 
 module.exports = router;

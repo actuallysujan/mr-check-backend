@@ -15,7 +15,7 @@ counterSchema.statics.getNextSequence = async function (sequenceName) {
     const counter = await this.findOneAndUpdate(
         { _id: sequenceName },
         { $inc: { seq: 1 } },
-        { new: true, upsert: true }
+        { returnDocument: "after", upsert: true }
     );
     return counter.seq;
 };

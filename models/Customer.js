@@ -1,5 +1,12 @@
 const mongoose = require("mongoose");
 
+const stripHiddenSecrets = (doc, ret) => {
+    delete ret.ticketId;
+    delete ret.qrToken;
+    delete ret.__v;
+    return ret;
+};
+
 const customerSchema = new mongoose.Schema(
     {
         serialNumber: {
@@ -18,17 +25,21 @@ const customerSchema = new mongoose.Schema(
             unique: true,
             index: true
         },
+        // Strictly hidden from both Staff and Admin responses — embedded only inside the QR image
         ticketId: {
             type: String,
             required: true,
             unique: true,
-            index: true
+            index: true,
+            select: false
         },
+        // Strictly hidden QR payload string
         qrToken: {
             type: String,
             required: true,
             unique: true,
-            index: true
+            index: true,
+            select: false
         },
         qrCodeImage: {
             type: String,
@@ -46,15 +57,31 @@ const customerSchema = new mongoose.Schema(
         scannedBy: {
             type: mongoose.Schema.Types.ObjectId,
             ref: "Staff",
+            default: null,
+            index: true
+        },
+        scannedByAdmin: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Admin",
             default: null
         },
         createdBy: {
             type: mongoose.Schema.Types.ObjectId,
             ref: "Staff",
+            default: null,
+            index: true
+        },
+        createdByAdmin: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Admin",
             default: null
         }
     },
-    { timestamps: true }
+    {
+        timestamps: true,
+        toJSON: { transform: stripHiddenSecrets },
+        toObject: { transform: stripHiddenSecrets }
+    }
 );
 
 module.exports = mongoose.model("Customer", customerSchema);
