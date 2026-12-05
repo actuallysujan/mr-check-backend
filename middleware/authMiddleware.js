@@ -16,7 +16,7 @@ const verifyJwt = (token) => {
     );
 };
 
-// Allows either authenticated Admin OR authenticated Staff
+// Allows either authenticated Admin (Main or Regular) OR authenticated Staff
 const protect = async (req, res, next) => {
     try {
         const token = extractBearerToken(req);
@@ -30,7 +30,7 @@ const protect = async (req, res, next) => {
         const decoded = verifyJwt(token);
         const role = decoded.role || "staff";
 
-        if (role === "admin") {
+        if (role === "admin" || role === "super_admin") {
             const admin = await Admin.findById(decoded.id);
             if (!admin) {
                 return res.status(401).json({
@@ -39,6 +39,7 @@ const protect = async (req, res, next) => {
                 });
             }
             req.role = "admin";
+            req.isSuperAdmin = Boolean(admin.isSuperAdmin);
             req.admin = admin;
             req.user = admin;
             return next();
@@ -53,6 +54,7 @@ const protect = async (req, res, next) => {
         }
 
         req.role = "staff";
+        req.isSuperAdmin = false;
         req.staff = staff;
         req.user = staff;
         return next();
@@ -64,7 +66,7 @@ const protect = async (req, res, next) => {
     }
 };
 
-// Strictly requires Admin token
+// Requires any Admin token (Main Admin or Regular Admin)
 const protectAdmin = async (req, res, next) => {
     try {
         const token = extractBearerToken(req);
@@ -76,7 +78,7 @@ const protectAdmin = async (req, res, next) => {
         }
 
         const decoded = verifyJwt(token);
-        if (decoded.role !== "admin") {
+        if (decoded.role !== "admin" && decoded.role !== "super_admin") {
             return res.status(403).json({
                 success: false,
                 message: "Access denied. Admin privileges required."
@@ -92,6 +94,7 @@ const protectAdmin = async (req, res, next) => {
         }
 
         req.role = "admin";
+        req.isSuperAdmin = Boolean(admin.isSuperAdmin);
         req.admin = admin;
         req.user = admin;
         return next();
@@ -101,6 +104,19 @@ const protectAdmin = async (req, res, next) => {
             message: "Not authorized, invalid or expired admin token"
         });
     }
+};
+
+// Strictly requires Main Admin (isSuperAdmin === true)
+const protectSuperAdmin = async (req, res, next) => {
+    await protectAdmin(req, res, () => {
+        if (!req.admin || !req.admin.isSuperAdmin) {
+            return res.status(403).json({
+                success: false,
+                message: "Access denied. Only Main Admin can perform this action."
+            });
+        }
+        return next();
+    });
 };
 
 // Strictly requires Staff token
@@ -131,6 +147,7 @@ const protectStaff = async (req, res, next) => {
         }
 
         req.role = "staff";
+        req.isSuperAdmin = false;
         req.staff = staff;
         req.user = staff;
         return next();
@@ -145,5 +162,6 @@ const protectStaff = async (req, res, next) => {
 module.exports = {
     protect,
     protectAdmin,
+    protectSuperAdmin,
     protectStaff
 };

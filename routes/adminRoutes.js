@@ -3,34 +3,58 @@ const {
     loginAdmin,
     getAdminMe,
     getAdminStats,
+    getAllAdmins,
+    createAdmin,
+    promoteStaffToAdmin,
+    demoteAdminToStaff,
+    deleteAdmin
+} = require("../controllers/adminAuthController");
+const {
     createStaff,
     getAllStaff,
     deleteStaff,
-    getCustomersByStaff,
+    getCustomersByStaff
+} = require("../controllers/adminStaffController");
+const {
     getAllCustomersAdmin,
     createCustomerAdmin,
     deleteCustomerAdmin
-} = require("../controllers/adminController");
-const { protectAdmin } = require("../middleware/authMiddleware");
+} = require("../controllers/adminCustomerController");
+const { protectAdmin, protectSuperAdmin } = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
-// Public Admin Login
+// ============================================================================
+// 1. Public Admin Auth
+// ============================================================================
 router.post("/login", loginAdmin);
 
-// Protected Admin Routes
+// ============================================================================
+// 2. Main Admin ONLY Routes (Create Admins, Promote Staff -> Admin, Demote, Delete)
+// ============================================================================
+router.get("/admins", protectSuperAdmin, getAllAdmins);
+router.post("/admins", protectSuperAdmin, createAdmin);
+router.post("/admins/promote", protectSuperAdmin, promoteStaffToAdmin);
+router.post("/admins/promote/:staffId", protectSuperAdmin, promoteStaffToAdmin);
+router.post("/staff/:staffId/promote", protectSuperAdmin, promoteStaffToAdmin);
+router.post("/admins/:adminId/demote", protectSuperAdmin, demoteAdminToStaff);
+router.delete("/admins/:adminId", protectSuperAdmin, deleteAdmin);
+
+// ============================================================================
+// 3. All Admins Routes (Main Admin + Regular/Promoted Admins)
+// ============================================================================
 router.use(protectAdmin);
 
 router.get("/me", getAdminMe);
 router.get("/stats", getAdminStats);
 
-// Admin Staff Management (Staff cannot self-register)
+// Staff Management
 router.post("/staff", createStaff);
 router.get("/staff", getAllStaff);
 router.get("/staff/:staffId/customers", getCustomersByStaff);
 router.delete("/staff/:staffId", deleteStaff);
 
-// Admin Customer Management (View all, filter by staff/scanned/pending, create, delete)
+// Customer Pass Management
 router.get("/customers", getAllCustomersAdmin);
 router.post("/customers", createCustomerAdmin);
 router.delete("/customers/:id", deleteCustomerAdmin);

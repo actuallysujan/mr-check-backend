@@ -13,9 +13,10 @@ Customer QR Pass Generation & One-Time Entry Verification API with **Admin + Sta
    - Every customer pass generates a unique complex uppercase alphanumeric `ticketId` (e.g. `TKT-9K4X7M2P8R`), encoded inside the QR image.
    - **Not shown on Admin or Staff UI screens**: `GET /api/customers/next-ids`, `GET /api/customers`, `GET /api/customers/:id`, `GET /api/admin/customers`, `GET /api/admin/staff/:staffId/customers`, and `POST /api/customers/scan` exclude `ticketId` so it never displays on Staff or Admin forms/tables.
    - **Included when sharing with the customer**: `POST /api/customers` (inside `share`) and `GET /api/customers/:id/share` return `{ customerName, customerId, ticketId, qrCodeImage, shareText }` so when Staff shares the QR to the customer (WhatsApp / Share Sheet), the customer receives both the QR image and their alphanumeric `ticketId`.
-3. **Role Permissions**:
-   - **Admin**: Create/view/delete Staff, view all customers under any Staff (`?status=scanned|pending`), create/delete customer passes, view global stats.
-   - **Staff**: Create customer pass, share QR (`qrCodeImage` / `qr.png`), view their own created customer list (cannot see other staff's lists, **cannot delete**), and scan QR passes (`1st scan` → Entry Granted, `2nd+ scan` → Already Scanned / Entry Denied).
+3. **Role Hierarchy (Main Admin → Admin → Staff)**:
+   - **Main Admin (`isSuperAdmin: true`)**: Seeded from `.env` (`ADMIN_EMAIL` & `ADMIN_PASSWORD`). Can create new Admins, promote Staff to Admin (preserving their password), demote Admins back to Staff, delete Admins, plus all Admin permissions.
+   - **Regular Admin (`isSuperAdmin: false`)**: Logs into Admin Login. Can create/view/delete Staff, view all customers under any Staff (`?status=scanned|pending`), create/delete customer passes, and view stats (cannot create/promote/delete other Admins).
+   - **Staff**: Logs into Staff Login. Can create customer pass, share QR + `ticketId`, view their own created customer list (**cannot delete**), and scan QR / enter Ticket ID (`1st scan` → Entry Granted, `2nd+ scan` → Already Scanned / Entry Denied).
 
 ---
 
@@ -38,11 +39,18 @@ ADMIN_PASSWORD=admin123
 
 ### 1. Admin APIs (`/api/admin`)
 
-#### `POST /api/admin/login` *(Public)*
+#### `POST /api/admin/login` *(Public — Main Admin & Regular Admins)*
 - **Body**: `{ "email": "admin@mrcheck.com", "password": "admin123" }`
-- **Response**: `{ "success": true, "token": "<admin_jwt>", "admin": { "id", "name", "email", "role": "admin" } }`
+- **Response**: `{ "success": true, "token": "<admin_jwt>", "admin": { "id", "name", "email", "role": "super_admin" | "admin", "isSuperAdmin": true | false } }`
 
-*(All endpoints below require `Authorization: Bearer <admin_jwt>`)*
+#### Main Admin ONLY Endpoints *(Requires Main Admin Bearer token)*
+- **`GET /api/admin/admins`** — List all Admins (Main Admin + created/promoted Admins).
+- **`POST /api/admin/admins`** — Create a new Admin directly (`{ "name": "New Admin", "email": "admin2@example.com", "password": "password123" }`).
+- **`POST /api/admin/staff/:staffId/promote`** *(also `POST /api/admin/admins/promote` with `{ "staffId": "..." }`)* — Promote an existing Staff member to Admin. Keeps their existing email & password automatically (or pass optional `{ "password": "..." }` to set a new password).
+- **`POST /api/admin/admins/:adminId/demote`** — Demote a regular Admin back to Staff (Main Admin cannot be demoted).
+- **`DELETE /api/admin/admins/:adminId`** — Delete a regular Admin (Main Admin cannot delete themselves).
+
+#### All Admins Endpoints *(Main Admin & Regular Admins)*
 
 - **`GET /api/admin/me`** — Current Admin profile.
 - **`GET /api/admin/stats`** — Global dashboard counts (`{ totalStaff, totalCustomers, pendingEntry, entered, addedToday, scannedToday }`).
