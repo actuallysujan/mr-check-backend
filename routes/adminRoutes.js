@@ -21,6 +21,10 @@ const {
     createBulkCustomerAdmin,
     deleteCustomerAdmin
 } = require("../controllers/adminCustomerController");
+const {
+    getStaffActivityReport,
+    exportCustomersExcel
+} = require("../controllers/adminExportController");
 const { protectAdmin, protectSuperAdmin } = require("../middleware/authMiddleware");
 
 const router = express.Router();
@@ -40,6 +44,12 @@ router.post("/admins/promote/:staffId", protectSuperAdmin, promoteStaffToAdmin);
 router.post("/staff/:staffId/promote", protectSuperAdmin, promoteStaffToAdmin);
 router.post("/admins/:adminId/demote", protectSuperAdmin, demoteAdminToStaff);
 router.delete("/admins/:adminId", protectSuperAdmin, deleteAdmin);
+
+// Super Admin Reports & Complete Excel (.xlsx) Export
+router.get("/reports/staff-activity", protectSuperAdmin, getStaffActivityReport);
+router.get("/export/customers", protectSuperAdmin, exportCustomersExcel);
+router.get("/export/customers.xlsx", protectSuperAdmin, exportCustomersExcel);
+router.get("/customers/export", protectSuperAdmin, exportCustomersExcel);
 
 // ============================================================================
 // 3. All Admins Routes (Main Admin + Regular/Promoted Admins)

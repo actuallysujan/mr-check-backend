@@ -49,6 +49,9 @@ ADMIN_PASSWORD=admin123
 - **`POST /api/admin/staff/:staffId/promote`** *(also `POST /api/admin/admins/promote` with `{ "staffId": "..." }`)* — Promote an existing Staff member to Admin. Keeps their existing email & password automatically (or pass optional `{ "password": "..." }` to set a new password).
 - **`POST /api/admin/admins/:adminId/demote`** — Demote a regular Admin back to Staff (Main Admin cannot be demoted).
 - **`DELETE /api/admin/admins/:adminId`** — Delete a regular Admin (Main Admin cannot delete themselves).
+- **`GET /api/admin/reports/staff-activity`** — Complete JSON breakdown for Super Admin showing total customers/headcount AND per-Staff/Admin counts of **tickets given** vs **tickets scanned at entry**.
+- **`GET /api/admin/export/customers`** *(also `/api/admin/export/customers.xlsx` and `/api/admin/customers/export`)* — Downloads a complete **3-sheet Excel `.xlsx` workbook** (`Customers List` with Ticket Given By & Scanned By columns, `Staff Activity Summary`, and `Overview`).
+  - Optional filters: `?status=pending|scanned&passType=single|bulk&staffId=...&scannedByStaffId=...&fromDate=YYYY-MM-DD&toDate=YYYY-MM-DD`.
 
 #### All Admins Endpoints *(Main Admin & Regular Admins)*
 
