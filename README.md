@@ -62,7 +62,16 @@ ADMIN_PASSWORD=admin123
   - Search by name or `customerId`: `?search=CUST-0001`
   - Fast list without Base64 image: `?includeQrImage=false`
 - **`GET /api/admin/customers`** — View all customers across all staff (`?staffId=<id>&status=pending|scanned&search=...&page=1&limit=50`).
-- **`POST /api/admin/customers`** — Admin create customer pass (`{ "name": "Customer Name", "staffId": "<optional_staff_id>" }`) — `ticketId` hidden.
+- **`POST /api/admin/customers`** — Admin create single customer pass (`{ "name": "Customer Name", "staffId": "<optional_staff_id>" }`).
+- **`POST /api/admin/customers/bulk`** — Admin create **Bulk Group Pass** (1 QR for `N` members):
+  ```json
+  {
+    "groupName": "Rahul Family Group",
+    "totalEntries": 10,
+    "members": ["Name 1", "Name 2", "...", "Name 10"],
+    "staffId": "<optional_staff_id>"
+  }
+  ```
 - **`DELETE /api/admin/customers/:id`** — Delete any customer pass by `_id` or `CUST-0001`.
 
 ---
@@ -82,11 +91,21 @@ ADMIN_PASSWORD=admin123
 *(Requires `Authorization: Bearer <staff_jwt>` — Admin token also accepted)*
 
 - **`GET /api/customers/next-ids`** — Preview next sequential Customer ID (`{ nextSerialNumber: 1, nextCustomerId: "CUST-0001" }`). `ticketId` is hidden.
-- **`POST /api/customers`** — Create customer pass (`{ "name": "Customer Name" }`).
-  - `customer` object (for UI): `{ id, serialNumber, name, customerId, qrCodeImage, isScanned, scannedAt, createdAt }` (no `ticketId` on UI).
-  - `share` object (to send to customer with QR): `{ customerName, customerId, ticketId: "TKT-9K4X7M2P8R", qrCodeImage, shareText }`.
-- **`GET /api/customers/:id/share`** — Fetch `{ customerName, customerId, ticketId, qrCodeImage, shareText }` whenever Staff taps Share to send/re-send the QR + Ticket ID to the customer.
-- **`GET /api/customers`** — Staff sees **only** passes they created (`?status=pending|scanned&search=...&includeQrImage=false`; `ticketId` excluded from UI list).
+- **`POST /api/customers`** — Create single customer pass (`{ "name": "Customer Name" }`).
+  - `customer` object (for UI): `{ id, serialNumber, name, customerId, passType, totalEntries, members, qrCodeImage, isScanned, scannedAt, createdAt }` (no `ticketId` on UI).
+  - `share` object (to send to customer with QR): `{ customerName, customerId, passType, totalEntries, members, ticketId: "TKT-9K4X7M2P8R", qrCodeImage, shareText }`.
+- **`POST /api/customers/bulk`** — Create **Bulk Group Pass** (works for **both Staff & Admin** — generates **1 single QR** for `N` members):
+  - **Body**:
+    ```json
+    {
+      "groupName": "Rahul Family Group",
+      "totalEntries": 10,
+      "members": ["Rahul", "Priya", "Amit", "... (all 10 names required)"]
+    }
+    ```
+    *(`groupName` is optional and defaults to the 1st member's name if omitted. `members.length` must equal `totalEntries`.)*
+- **`GET /api/customers/:id/share`** — Fetch `{ customerName, customerId, passType, totalEntries, members, ticketId, qrCodeImage, shareText }` whenever Staff taps Share to send/re-send the QR + Ticket ID to the customer.
+- **`GET /api/customers`** — Staff sees **only** passes they created (`?status=pending|scanned&passType=single|bulk&search=...&includeQrImage=false`; searches `name`, `customerId`, and `members` names; `ticketId` excluded from UI list).
 - **`GET /api/customers/stats`** — Staff's pass & scan counts (`{ total, pendingEntry, entered, addedToday, totalScannedByMe, scannedByMeToday }`).
 - **`GET /api/customers/:id`** — Single customer details + `qrCodeImage` to re-share QR (by `_id` or `CUST-0001`).
 - **`GET /api/customers/:id/qr.png`** — Direct `image/png` QR file stream (`CUST-0001-qr.png`).

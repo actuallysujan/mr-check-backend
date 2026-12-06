@@ -2,11 +2,18 @@ const mongoose = require("mongoose");
 const QRCode = require("qrcode");
 const Counter = require("../models/Counter");
 const Customer = require("../models/Customer");
+const Staff = require("../models/Staff");
 const {
     formatCustomerId,
     generateCustomerQr,
     buildSharePayload
 } = require("../utils/generateQr");
+const {
+    validateBulkPassInput,
+    validateSingleOrBulkInput,
+    formatCustomerUiPayload,
+    aggregateHeadcountStats
+} = require("../utils/passHelper");
 
 const buildCustomerLookupQuery = (id) => {
     if (mongoose.Types.ObjectId.isValid(id)) {
@@ -16,8 +23,24 @@ const buildCustomerLookupQuery = (id) => {
     return { customerId: upper };
 };
 
+const resolveAssignedStaffId = async (req) => {
+    if (req.role === "staff" && req.staff) {
+        return { staffId: req.staff._id };
+    }
+    if (req.role === "admin" && req.body && req.body.staffId) {
+        if (!mongoose.Types.ObjectId.isValid(req.body.staffId)) {
+            return { errorStatus: 400, errorMessage: "Invalid staffId" };
+        }
+        const staffExists = await Staff.findById(req.body.staffId);
+        if (!staffExists) {
+            return { errorStatus: 404, errorMessage: "Assigned staff member not found" };
+        }
+        return { staffId: staffExists._id };
+    }
+    return { staffId: null };
+};
+
 // GET /api/customers/next-ids
-// Preview next sequential Customer ID for the opening form (ticketId is NOT shown on UI while generating)
 const getNextIds = async (req, res) => {
     try {
         const counter = await Counter.findById("customer_seq");
@@ -46,10 +69,9 @@ const getDashboardStats = async (req, res) => {
 
         if (req.role === "staff") {
             const staffFilter = { createdBy: req.staff._id };
-            const [total, entered, addedToday, totalScannedByMe, scannedByMeToday] =
+            const [headcount, addedToday, totalScannedByMe, scannedByMeToday] =
                 await Promise.all([
-                    Customer.countDocuments(staffFilter),
-                    Customer.countDocuments({ ...staffFilter, isScanned: true }),
+                    aggregateHeadcountStats(Customer, staffFilter),
                     Customer.countDocuments({
                         ...staffFilter,
                         createdAt: { $gte: startOfToday }
@@ -64,9 +86,13 @@ const getDashboardStats = async (req, res) => {
             return res.status(200).json({
                 success: true,
                 stats: {
-                    total,
-                    pendingEntry: total - entered,
-                    entered,
+                    total: headcount.totalPasses,
+                    pendingEntry: headcount.pendingPasses,
+                    entered: headcount.enteredPasses,
+                    bulkPassesCount: headcount.bulkPassesCount,
+                    totalHeadcount: headcount.totalHeadcount,
+                    pendingHeadcount: headcount.pendingHeadcount,
+                    enteredHeadcount: headcount.enteredHeadcount,
                     addedToday,
                     totalScannedByMe,
                     scannedByMeToday
@@ -74,9 +100,8 @@ const getDashboardStats = async (req, res) => {
             });
         }
 
-        const [total, entered, scannedToday, addedToday] = await Promise.all([
-            Customer.countDocuments(),
-            Customer.countDocuments({ isScanned: true }),
+        const [headcount, scannedToday, addedToday] = await Promise.all([
+            aggregateHeadcountStats(Customer, {}),
             Customer.countDocuments({ isScanned: true, scannedAt: { $gte: startOfToday } }),
             Customer.countDocuments({ createdAt: { $gte: startOfToday } })
         ]);
@@ -84,9 +109,13 @@ const getDashboardStats = async (req, res) => {
         return res.status(200).json({
             success: true,
             stats: {
-                total,
-                pendingEntry: total - entered,
-                entered,
+                total: headcount.totalPasses,
+                pendingEntry: headcount.pendingPasses,
+                entered: headcount.enteredPasses,
+                bulkPassesCount: headcount.bulkPassesCount,
+                totalHeadcount: headcount.totalHeadcount,
+                pendingHeadcount: headcount.pendingHeadcount,
+                enteredHeadcount: headcount.enteredHeadcount,
                 addedToday,
                 scannedToday
             }
@@ -101,17 +130,22 @@ const getDashboardStats = async (req, res) => {
 };
 
 // POST /api/customers
-// Body: { name }
-// - customer object omits ticketId (so Staff/Admin UI does not display it)
-// - share object includes alphanumeric ticketId + qrCodeImage + shareText to send directly to the customer
+// Supports single pass { name } (and also accepts bulk fields if sent here)
 const createCustomer = async (req, res) => {
     try {
-        const { name } = req.body;
-
-        if (!name || !String(name).trim()) {
+        const parsed = validateSingleOrBulkInput(req.body);
+        if (parsed.error) {
             return res.status(400).json({
                 success: false,
-                message: "Customer name is required"
+                message: parsed.error
+            });
+        }
+
+        const staffAssign = await resolveAssignedStaffId(req);
+        if (staffAssign.errorMessage) {
+            return res.status(staffAssign.errorStatus).json({
+                success: false,
+                message: staffAssign.errorMessage
             });
         }
 
@@ -121,29 +155,25 @@ const createCustomer = async (req, res) => {
 
         const customer = await Customer.create({
             serialNumber: seq,
-            name: String(name).trim(),
+            name: parsed.name,
             customerId,
+            passType: parsed.passType,
+            totalEntries: parsed.totalEntries,
+            members: parsed.members,
             ticketId,
             qrToken,
             qrCodeImage,
-            createdBy: req.role === "staff" && req.staff ? req.staff._id : null,
+            createdBy: staffAssign.staffId,
             createdByAdmin: req.role === "admin" && req.admin ? req.admin._id : null
         });
 
         return res.status(201).json({
             success: true,
-            message: "Customer pass created and QR generated successfully",
-            customer: {
-                id: customer._id,
-                serialNumber: customer.serialNumber,
-                name: customer.name,
-                customerId: customer.customerId,
-                qrCodeImage: customer.qrCodeImage,
-                isScanned: customer.isScanned,
-                scannedAt: customer.scannedAt,
-                createdAt: customer.createdAt
-            },
-            // Sent ONLY for sharing to the customer alongside the QR (do not display ticketId on Staff/Admin UI)
+            message:
+                parsed.passType === "bulk"
+                    ? `Bulk pass for ${parsed.totalEntries} members created and QR generated successfully`
+                    : "Customer pass created and QR generated successfully",
+            customer: formatCustomerUiPayload(customer),
             share: buildSharePayload(customer, ticketId)
         });
     } catch (error) {
@@ -155,8 +185,61 @@ const createCustomer = async (req, res) => {
     }
 };
 
+// POST /api/customers/bulk
+// Dedicated Bulk Pass API for BOTH Staff & Admin:
+// Body: { groupName (optional), totalEntries: 10, members: ["Name 1", ..., "Name 10"] }
+const createBulkCustomerPass = async (req, res) => {
+    try {
+        const parsed = validateBulkPassInput(req.body);
+        if (parsed.error) {
+            return res.status(400).json({
+                success: false,
+                message: parsed.error
+            });
+        }
+
+        const staffAssign = await resolveAssignedStaffId(req);
+        if (staffAssign.errorMessage) {
+            return res.status(staffAssign.errorStatus).json({
+                success: false,
+                message: staffAssign.errorMessage
+            });
+        }
+
+        const seq = await Counter.getNextSequence("customer_seq");
+        const customerId = formatCustomerId(seq);
+        const { ticketId, qrToken, qrCodeImage } = await generateCustomerQr(Customer);
+
+        const customer = await Customer.create({
+            serialNumber: seq,
+            name: parsed.name,
+            customerId,
+            passType: parsed.totalEntries > 1 ? "bulk" : "single",
+            totalEntries: parsed.totalEntries,
+            members: parsed.members,
+            ticketId,
+            qrToken,
+            qrCodeImage,
+            createdBy: staffAssign.staffId,
+            createdByAdmin: req.role === "admin" && req.admin ? req.admin._id : null
+        });
+
+        return res.status(201).json({
+            success: true,
+            message: `Bulk QR pass created for ${parsed.totalEntries} member(s) successfully`,
+            customer: formatCustomerUiPayload(customer),
+            share: buildSharePayload(customer, ticketId)
+        });
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: "Failed to create bulk customer pass",
+            error: error.message
+        });
+    }
+};
+
 // GET /api/customers/:id/share
-// Dedicated endpoint when Staff taps "Share" on a customer pass: returns QR + alphanumeric ticketId + shareText
 const getCustomerSharePayload = async (req, res) => {
     try {
         const query = buildCustomerLookupQuery(req.params.id);
@@ -187,10 +270,11 @@ const getCustomerSharePayload = async (req, res) => {
 };
 
 // GET /api/customers
-// Staff sees ONLY customers they created; ticketId is excluded from UI list responses
+// Optional filters: ?status=pending|scanned & ?passType=single|bulk & ?search=... & ?includeQrImage=false
 const getCustomers = async (req, res) => {
     try {
-        const { status, search, sort, includeQrImage, page, limit, staffId } = req.query;
+        const { status, passType, search, sort, includeQrImage, page, limit, staffId } =
+            req.query;
         const filter = {};
         const baseStatsFilter = {};
 
@@ -198,8 +282,8 @@ const getCustomers = async (req, res) => {
             filter.createdBy = req.staff._id;
             baseStatsFilter.createdBy = req.staff._id;
         } else if (staffId && mongoose.Types.ObjectId.isValid(staffId)) {
-            filter.createdBy = staffId;
-            baseStatsFilter.createdBy = staffId;
+            filter.createdBy = new mongoose.Types.ObjectId(staffId);
+            baseStatsFilter.createdBy = new mongoose.Types.ObjectId(staffId);
         }
 
         if (status === "pending") {
@@ -208,10 +292,22 @@ const getCustomers = async (req, res) => {
             filter.isScanned = true;
         }
 
+        if (passType === "bulk") {
+            filter.$and = [...(filter.$and || []), { $or: [{ passType: "bulk" }, { totalEntries: { $gt: 1 } }] }];
+        } else if (passType === "single") {
+            filter.$and = [
+                ...(filter.$and || []),
+                { passType: { $ne: "bulk" }, totalEntries: { $lte: 1 } }
+            ];
+        }
+
         if (search && String(search).trim()) {
             const escaped = String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
             const regex = new RegExp(escaped, "i");
-            filter.$or = [{ name: regex }, { customerId: regex }];
+            filter.$and = [
+                ...(filter.$and || []),
+                { $or: [{ name: regex }, { customerId: regex }, { members: regex }] }
+            ];
         }
 
         const projection = includeQrImage === "false" ? "-qrCodeImage" : "";
@@ -237,18 +333,21 @@ const getCustomers = async (req, res) => {
             };
         }
 
-        const [customers, total, entered] = await Promise.all([
+        const [customers, headcount] = await Promise.all([
             listQuery,
-            Customer.countDocuments(baseStatsFilter),
-            Customer.countDocuments({ ...baseStatsFilter, isScanned: true })
+            aggregateHeadcountStats(Customer, baseStatsFilter)
         ]);
 
         return res.status(200).json({
             success: true,
             stats: {
-                total,
-                pendingEntry: total - entered,
-                entered
+                total: headcount.totalPasses,
+                pendingEntry: headcount.pendingPasses,
+                entered: headcount.enteredPasses,
+                bulkPassesCount: headcount.bulkPassesCount,
+                totalHeadcount: headcount.totalHeadcount,
+                pendingHeadcount: headcount.pendingHeadcount,
+                enteredHeadcount: headcount.enteredHeadcount
             },
             ...(pagination ? { pagination } : {}),
             count: customers.length,
@@ -264,7 +363,6 @@ const getCustomers = async (req, res) => {
 };
 
 // GET /api/customers/:id
-// UI detail view — excludes ticketId (use GET /api/customers/:id/share when sharing to customer)
 const getCustomerById = async (req, res) => {
     try {
         const query = buildCustomerLookupQuery(req.params.id);
@@ -352,6 +450,16 @@ const buildTicketScanMatchQuery = (rawInput) => {
     };
 };
 
+const extractPassEntrySummary = (customer) => {
+    const totalEntries = customer.totalEntries || 1;
+    const passType = customer.passType || (totalEntries > 1 ? "bulk" : "single");
+    const members =
+        Array.isArray(customer.members) && customer.members.length > 0
+            ? customer.members
+            : [customer.name];
+    return { passType, totalEntries, members };
+};
+
 // POST /api/customers/verify
 const verifyCustomerQr = async (req, res) => {
     try {
@@ -376,9 +484,11 @@ const verifyCustomerQr = async (req, res) => {
                 success: false,
                 status: "INVALID_QR",
                 entryAllowed: false,
-                message: "Invalid QR code. No matching pass found."
+                message: "Invalid QR code or Ticket ID. No matching pass found."
             });
         }
+
+        const { passType, totalEntries, members } = extractPassEntrySummary(customer);
 
         if (customer.isScanned) {
             return res.status(200).json({
@@ -386,7 +496,13 @@ const verifyCustomerQr = async (req, res) => {
                 status: "ALREADY_SCANNED",
                 entryAllowed: false,
                 isFirstScan: false,
-                message: "This QR pass has already been used.",
+                passType,
+                totalEntries,
+                members,
+                message:
+                    passType === "bulk"
+                        ? `This bulk pass (${totalEntries} members) has already been used.`
+                        : "This QR pass has already been used.",
                 scannedAt: customer.scannedAt,
                 customer
             });
@@ -397,7 +513,13 @@ const verifyCustomerQr = async (req, res) => {
             status: "VALID_UNUSED",
             entryAllowed: true,
             isFirstScan: true,
-            message: "Valid unused pass. Ready for entry.",
+            passType,
+            totalEntries,
+            members,
+            message:
+                passType === "bulk"
+                    ? `Valid unused bulk pass for ${totalEntries} members. Verify member names for entry.`
+                    : "Valid unused pass. Ready for entry.",
             customer
         });
     } catch (error) {
@@ -412,10 +534,9 @@ const verifyCustomerQr = async (req, res) => {
 };
 
 // POST /api/customers/scan
-// Primary 1-step QR scanner & manual Ticket ID entry API:
-// - Accepts { ticketId } (manual entry) OR { qrToken } / { code } (camera scan)
-// - 1st scan/entry -> atomically marks isScanned=true & grants entry (200 OK)
-// - 2nd+ scan/entry -> rejects as ALREADY_SCANNED (409 Conflict)
+// One-time scan for both Single & Bulk group passes:
+// - 1st scan: marks entire pass (all N members) entered & returns totalEntries + all member names
+// - 2nd+ scan: rejects as ALREADY_SCANNED
 const scanCustomerQr = async (req, res) => {
     try {
         const rawInput = req.body.ticketId || req.body.qrToken || req.body.code;
@@ -437,7 +558,7 @@ const scanCustomerQr = async (req, res) => {
                 status: "INVALID_QR",
                 entryAllowed: false,
                 isFirstScan: false,
-                message: "Invalid QR code. No matching pass found."
+                message: "Invalid QR code or Ticket ID. No matching pass found."
             });
         }
 
@@ -458,12 +579,21 @@ const scanCustomerQr = async (req, res) => {
             .populate("createdBy", "name email");
 
         if (claimedCustomer) {
+            const { passType, totalEntries, members } =
+                extractPassEntrySummary(claimedCustomer);
+
             return res.status(200).json({
                 success: true,
                 status: "ENTRY_GRANTED",
                 entryAllowed: true,
                 isFirstScan: true,
-                message: `First scan verified. Welcome ${claimedCustomer.name} — Entry Granted!`,
+                passType,
+                totalEntries,
+                members,
+                message:
+                    passType === "bulk"
+                        ? `First scan verified. Bulk Pass for ${claimedCustomer.name} (${totalEntries} Members) — Entry Granted!`
+                        : `First scan verified. Welcome ${claimedCustomer.name} — Entry Granted!`,
                 customer: claimedCustomer
             });
         }
@@ -473,12 +603,21 @@ const scanCustomerQr = async (req, res) => {
             .populate("scannedBy", "name email")
             .populate("createdBy", "name email");
 
+        const { passType, totalEntries, members } =
+            extractPassEntrySummary(alreadyScannedCustomer);
+
         return res.status(409).json({
             success: false,
             status: "ALREADY_SCANNED",
             entryAllowed: false,
             isFirstScan: false,
-            message: "QR pass has already been scanned earlier. Entry Denied!",
+            passType,
+            totalEntries,
+            members,
+            message:
+                passType === "bulk"
+                    ? `Bulk pass (${totalEntries} members) has already been scanned earlier. Entry Denied!`
+                    : "QR pass has already been scanned earlier. Entry Denied!",
             scannedAt: alreadyScannedCustomer.scannedAt,
             customer: alreadyScannedCustomer
         });
@@ -524,6 +663,7 @@ module.exports = {
     getNextIds,
     getDashboardStats,
     createCustomer,
+    createBulkCustomerPass,
     getCustomerSharePayload,
     getCustomers,
     getCustomerById,

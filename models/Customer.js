@@ -15,7 +15,7 @@ const customerSchema = new mongoose.Schema(
         },
         name: {
             type: String,
-            required: [true, "Customer name is required"],
+            required: [true, "Customer or group name is required"],
             trim: true
         },
         customerId: {
@@ -23,6 +23,22 @@ const customerSchema = new mongoose.Schema(
             required: true,
             unique: true,
             index: true
+        },
+        passType: {
+            type: String,
+            enum: ["single", "bulk"],
+            default: "single",
+            index: true
+        },
+        totalEntries: {
+            type: Number,
+            required: true,
+            default: 1,
+            min: [1, "Total entries must be at least 1"]
+        },
+        members: {
+            type: [String],
+            default: []
         },
         // Unique alphanumeric Ticket ID (e.g. TKT-9K4X7M2P8R)
         // Excluded by default from Admin & Staff UI list queries (select: false);

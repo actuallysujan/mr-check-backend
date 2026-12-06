@@ -18,6 +18,7 @@ const {
 const {
     getAllCustomersAdmin,
     createCustomerAdmin,
+    createBulkCustomerAdmin,
     deleteCustomerAdmin
 } = require("../controllers/adminCustomerController");
 const { protectAdmin, protectSuperAdmin } = require("../middleware/authMiddleware");
@@ -54,8 +55,9 @@ router.get("/staff", getAllStaff);
 router.get("/staff/:staffId/customers", getCustomersByStaff);
 router.delete("/staff/:staffId", deleteStaff);
 
-// Customer Pass Management
+// Customer Pass Management (Single & Bulk)
 router.get("/customers", getAllCustomersAdmin);
+router.post("/customers/bulk", createBulkCustomerAdmin);
 router.post("/customers", createCustomerAdmin);
 router.delete("/customers/:id", deleteCustomerAdmin);
 

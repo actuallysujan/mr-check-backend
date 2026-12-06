@@ -2,6 +2,7 @@ const mongoose = require("mongoose");
 const Admin = require("../models/Admin");
 const Staff = require("../models/Staff");
 const Customer = require("../models/Customer");
+const { aggregateHeadcountStats } = require("../utils/passHelper");
 
 // POST /api/admin/staff (All Admins — create staff account)
 const createStaff = async (req, res) => {
@@ -90,6 +91,16 @@ const getAllStaff = async (req, res) => {
                         },
                         pendingCustomers: {
                             $sum: { $cond: [{ $eq: ["$isScanned", false] }, 1, 0] }
+                        },
+                        totalHeadcount: { $sum: { $ifNull: ["$totalEntries", 1] } },
+                        enteredHeadcount: {
+                            $sum: {
+                                $cond: [
+                                    { $eq: ["$isScanned", true] },
+                                    { $ifNull: ["$totalEntries", 1] },
+                                    0
+                                ]
+                            }
                         }
                     }
                 }
@@ -112,7 +123,9 @@ const getAllStaff = async (req, res) => {
             const cStats = createdMap.get(String(staff._id)) || {
                 totalCustomers: 0,
                 scannedCustomers: 0,
-                pendingCustomers: 0
+                pendingCustomers: 0,
+                totalHeadcount: 0,
+                enteredHeadcount: 0
             };
             const sStats = scannedMap.get(String(staff._id)) || { scansPerformed: 0 };
 
@@ -126,6 +139,9 @@ const getAllStaff = async (req, res) => {
                     totalCustomers: cStats.totalCustomers,
                     pendingEntry: cStats.pendingCustomers,
                     entered: cStats.scannedCustomers,
+                    totalHeadcount: cStats.totalHeadcount,
+                    pendingHeadcount: cStats.totalHeadcount - cStats.enteredHeadcount,
+                    enteredHeadcount: cStats.enteredHeadcount,
                     scansPerformed: sStats.scansPerformed
                 }
             };
@@ -185,7 +201,7 @@ const deleteStaff = async (req, res) => {
 const getCustomersByStaff = async (req, res) => {
     try {
         const { staffId } = req.params;
-        const { status, search, sort, includeQrImage } = req.query;
+        const { status, passType, search, sort, includeQrImage } = req.query;
 
         if (!mongoose.Types.ObjectId.isValid(staffId)) {
             return res.status(400).json({
@@ -210,23 +226,37 @@ const getCustomersByStaff = async (req, res) => {
             filter.isScanned = true;
         }
 
+        if (passType === "bulk") {
+            filter.$and = [
+                ...(filter.$and || []),
+                { $or: [{ passType: "bulk" }, { totalEntries: { $gt: 1 } }] }
+            ];
+        } else if (passType === "single") {
+            filter.$and = [
+                ...(filter.$and || []),
+                { passType: { $ne: "bulk" }, totalEntries: { $lte: 1 } }
+            ];
+        }
+
         if (search && String(search).trim()) {
             const escaped = String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
             const regex = new RegExp(escaped, "i");
-            filter.$or = [{ name: regex }, { customerId: regex }];
+            filter.$and = [
+                ...(filter.$and || []),
+                { $or: [{ name: regex }, { customerId: regex }, { members: regex }] }
+            ];
         }
 
         const projection = includeQrImage === "false" ? "-qrCodeImage" : "";
         const sortOrder = sort === "asc" ? 1 : -1;
 
-        const [customers, total, entered] = await Promise.all([
+        const [customers, headcount] = await Promise.all([
             Customer.find(filter)
                 .select(projection)
                 .populate("createdBy", "name email")
                 .populate("scannedBy", "name email")
                 .sort({ serialNumber: sortOrder }),
-            Customer.countDocuments({ createdBy: staff._id }),
-            Customer.countDocuments({ createdBy: staff._id, isScanned: true })
+            aggregateHeadcountStats(Customer, { createdBy: staff._id })
         ]);
 
         return res.status(200).json({
@@ -237,9 +267,13 @@ const getCustomersByStaff = async (req, res) => {
                 email: staff.email
             },
             stats: {
-                total,
-                pendingEntry: total - entered,
-                entered
+                total: headcount.totalPasses,
+                pendingEntry: headcount.pendingPasses,
+                entered: headcount.enteredPasses,
+                bulkPassesCount: headcount.bulkPassesCount,
+                totalHeadcount: headcount.totalHeadcount,
+                pendingHeadcount: headcount.pendingHeadcount,
+                enteredHeadcount: headcount.enteredHeadcount
             },
             count: customers.length,
             customers

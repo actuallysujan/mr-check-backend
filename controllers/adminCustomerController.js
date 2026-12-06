@@ -7,6 +7,12 @@ const {
     generateCustomerQr,
     buildSharePayload
 } = require("../utils/generateQr");
+const {
+    validateBulkPassInput,
+    validateSingleOrBulkInput,
+    formatCustomerUiPayload,
+    aggregateHeadcountStats
+} = require("../utils/passHelper");
 
 const buildCustomerLookupById = (id) => {
     if (mongoose.Types.ObjectId.isValid(id)) {
@@ -15,11 +21,25 @@ const buildCustomerLookupById = (id) => {
     return { customerId: String(id).trim().toUpperCase() };
 };
 
-// GET /api/admin/customers (All Admins — view all customers across all staff, filterable by ?staffId=...&status=pending|scanned)
+const verifyOptionalStaffId = async (staffId) => {
+    if (!staffId) return { assignedStaffId: null };
+    if (!mongoose.Types.ObjectId.isValid(staffId)) {
+        return { errorStatus: 400, errorMessage: "Invalid staffId" };
+    }
+    const staffExists = await Staff.findById(staffId);
+    if (!staffExists) {
+        return { errorStatus: 404, errorMessage: "Assigned staff member not found" };
+    }
+    return { assignedStaffId: staffExists._id };
+};
+
+// GET /api/admin/customers (All Admins — filter by ?staffId=...&status=pending|scanned&passType=single|bulk&search=...)
 const getAllCustomersAdmin = async (req, res) => {
     try {
-        const { staffId, status, search, sort, includeQrImage, page, limit } = req.query;
+        const { staffId, status, passType, search, sort, includeQrImage, page, limit } =
+            req.query;
         const filter = {};
+        const baseStatsFilter = {};
 
         if (staffId) {
             if (!mongoose.Types.ObjectId.isValid(staffId)) {
@@ -28,7 +48,9 @@ const getAllCustomersAdmin = async (req, res) => {
                     message: "Invalid staffId filter"
                 });
             }
-            filter.createdBy = staffId;
+            const objId = new mongoose.Types.ObjectId(staffId);
+            filter.createdBy = objId;
+            baseStatsFilter.createdBy = objId;
         }
 
         if (status === "pending") {
@@ -37,10 +59,25 @@ const getAllCustomersAdmin = async (req, res) => {
             filter.isScanned = true;
         }
 
+        if (passType === "bulk") {
+            filter.$and = [
+                ...(filter.$and || []),
+                { $or: [{ passType: "bulk" }, { totalEntries: { $gt: 1 } }] }
+            ];
+        } else if (passType === "single") {
+            filter.$and = [
+                ...(filter.$and || []),
+                { passType: { $ne: "bulk" }, totalEntries: { $lte: 1 } }
+            ];
+        }
+
         if (search && String(search).trim()) {
             const escaped = String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
             const regex = new RegExp(escaped, "i");
-            filter.$or = [{ name: regex }, { customerId: regex }];
+            filter.$and = [
+                ...(filter.$and || []),
+                { $or: [{ name: regex }, { customerId: regex }, { members: regex }] }
+            ];
         }
 
         const projection = includeQrImage === "false" ? "-qrCodeImage" : "";
@@ -68,19 +105,21 @@ const getAllCustomersAdmin = async (req, res) => {
             };
         }
 
-        const baseStatsFilter = staffId ? { createdBy: staffId } : {};
-        const [customers, total, entered] = await Promise.all([
+        const [customers, headcount] = await Promise.all([
             listQuery,
-            Customer.countDocuments(baseStatsFilter),
-            Customer.countDocuments({ ...baseStatsFilter, isScanned: true })
+            aggregateHeadcountStats(Customer, baseStatsFilter)
         ]);
 
         return res.status(200).json({
             success: true,
             stats: {
-                total,
-                pendingEntry: total - entered,
-                entered
+                total: headcount.totalPasses,
+                pendingEntry: headcount.pendingPasses,
+                entered: headcount.enteredPasses,
+                bulkPassesCount: headcount.bulkPassesCount,
+                totalHeadcount: headcount.totalHeadcount,
+                pendingHeadcount: headcount.pendingHeadcount,
+                enteredHeadcount: headcount.enteredHeadcount
             },
             ...(pagination ? { pagination } : {}),
             count: customers.length,
@@ -95,34 +134,25 @@ const getAllCustomersAdmin = async (req, res) => {
     }
 };
 
-// POST /api/admin/customers (All Admins — create customer pass, optionally under a staffId)
+// POST /api/admin/customers (All Admins — create single or bulk customer pass, optionally under staffId)
 const createCustomerAdmin = async (req, res) => {
     try {
-        const { name, staffId } = req.body;
-
-        if (!name || !String(name).trim()) {
+        const parsed = validateSingleOrBulkInput(req.body);
+        if (parsed.error) {
             return res.status(400).json({
                 success: false,
-                message: "Customer name is required"
+                message: parsed.error
             });
         }
 
-        let assignedStaffId = null;
-        if (staffId) {
-            if (!mongoose.Types.ObjectId.isValid(staffId)) {
-                return res.status(400).json({
-                    success: false,
-                    message: "Invalid staffId"
-                });
-            }
-            const staffExists = await Staff.findById(staffId);
-            if (!staffExists) {
-                return res.status(404).json({
-                    success: false,
-                    message: "Assigned staff member not found"
-                });
-            }
-            assignedStaffId = staffExists._id;
+        const { assignedStaffId, errorStatus, errorMessage } = await verifyOptionalStaffId(
+            req.body.staffId
+        );
+        if (errorMessage) {
+            return res.status(errorStatus).json({
+                success: false,
+                message: errorMessage
+            });
         }
 
         const seq = await Counter.getNextSequence("customer_seq");
@@ -131,8 +161,11 @@ const createCustomerAdmin = async (req, res) => {
 
         const customer = await Customer.create({
             serialNumber: seq,
-            name: String(name).trim(),
+            name: parsed.name,
             customerId,
+            passType: parsed.passType,
+            totalEntries: parsed.totalEntries,
+            members: parsed.members,
             ticketId,
             qrToken,
             qrCodeImage,
@@ -142,18 +175,11 @@ const createCustomerAdmin = async (req, res) => {
 
         return res.status(201).json({
             success: true,
-            message: "Customer pass created successfully",
-            customer: {
-                id: customer._id,
-                serialNumber: customer.serialNumber,
-                name: customer.name,
-                customerId: customer.customerId,
-                qrCodeImage: customer.qrCodeImage,
-                isScanned: customer.isScanned,
-                scannedAt: customer.scannedAt,
-                createdBy: customer.createdBy,
-                createdAt: customer.createdAt
-            },
+            message:
+                parsed.passType === "bulk"
+                    ? `Bulk pass for ${parsed.totalEntries} members created successfully`
+                    : "Customer pass created successfully",
+            customer: formatCustomerUiPayload(customer),
             share: buildSharePayload(customer, ticketId)
         });
     } catch (error) {
@@ -165,7 +191,61 @@ const createCustomerAdmin = async (req, res) => {
     }
 };
 
-// DELETE /api/admin/customers/:id (All Admins — delete customer pass by _id or CUST-0001)
+// POST /api/admin/customers/bulk (All Admins — dedicated bulk QR pass creation)
+const createBulkCustomerAdmin = async (req, res) => {
+    try {
+        const parsed = validateBulkPassInput(req.body);
+        if (parsed.error) {
+            return res.status(400).json({
+                success: false,
+                message: parsed.error
+            });
+        }
+
+        const { assignedStaffId, errorStatus, errorMessage } = await verifyOptionalStaffId(
+            req.body.staffId
+        );
+        if (errorMessage) {
+            return res.status(errorStatus).json({
+                success: false,
+                message: errorMessage
+            });
+        }
+
+        const seq = await Counter.getNextSequence("customer_seq");
+        const customerId = formatCustomerId(seq);
+        const { ticketId, qrToken, qrCodeImage } = await generateCustomerQr(Customer);
+
+        const customer = await Customer.create({
+            serialNumber: seq,
+            name: parsed.name,
+            customerId,
+            passType: parsed.totalEntries > 1 ? "bulk" : "single",
+            totalEntries: parsed.totalEntries,
+            members: parsed.members,
+            ticketId,
+            qrToken,
+            qrCodeImage,
+            createdBy: assignedStaffId,
+            createdByAdmin: req.admin._id
+        });
+
+        return res.status(201).json({
+            success: true,
+            message: `Bulk QR pass created for ${parsed.totalEntries} member(s) successfully`,
+            customer: formatCustomerUiPayload(customer),
+            share: buildSharePayload(customer, ticketId)
+        });
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: "Failed to create bulk customer pass",
+            error: error.message
+        });
+    }
+};
+
+// DELETE /api/admin/customers/:id (All Admins)
 const deleteCustomerAdmin = async (req, res) => {
     try {
         const deleted = await Customer.findOneAndDelete(
@@ -195,5 +275,6 @@ const deleteCustomerAdmin = async (req, res) => {
 module.exports = {
     getAllCustomersAdmin,
     createCustomerAdmin,
+    createBulkCustomerAdmin,
     deleteCustomerAdmin
 };

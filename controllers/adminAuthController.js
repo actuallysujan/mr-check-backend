@@ -3,6 +3,7 @@ const mongoose = require("mongoose");
 const Admin = require("../models/Admin");
 const Staff = require("../models/Staff");
 const Customer = require("../models/Customer");
+const { aggregateHeadcountStats } = require("../utils/passHelper");
 
 const signAdminToken = (admin) => {
     return jwt.sign(
@@ -78,12 +79,11 @@ const getAdminStats = async (req, res) => {
         const startOfToday = new Date();
         startOfToday.setHours(0, 0, 0, 0);
 
-        const [totalAdmins, totalStaff, totalCustomers, entered, addedToday, scannedToday] =
+        const [totalAdmins, totalStaff, headcount, addedToday, scannedToday] =
             await Promise.all([
                 Admin.countDocuments(),
                 Staff.countDocuments(),
-                Customer.countDocuments(),
-                Customer.countDocuments({ isScanned: true }),
+                aggregateHeadcountStats(Customer, {}),
                 Customer.countDocuments({ createdAt: { $gte: startOfToday } }),
                 Customer.countDocuments({ isScanned: true, scannedAt: { $gte: startOfToday } })
             ]);
@@ -93,9 +93,13 @@ const getAdminStats = async (req, res) => {
             stats: {
                 totalAdmins,
                 totalStaff,
-                totalCustomers,
-                pendingEntry: totalCustomers - entered,
-                entered,
+                totalCustomers: headcount.totalPasses,
+                pendingEntry: headcount.pendingPasses,
+                entered: headcount.enteredPasses,
+                bulkPassesCount: headcount.bulkPassesCount,
+                totalHeadcount: headcount.totalHeadcount,
+                pendingHeadcount: headcount.pendingHeadcount,
+                enteredHeadcount: headcount.enteredHeadcount,
                 addedToday,
                 scannedToday
             }
