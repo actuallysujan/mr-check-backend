@@ -453,10 +453,7 @@ const buildTicketScanMatchQuery = (rawInput) => {
 const extractPassEntrySummary = (customer) => {
     const totalEntries = customer.totalEntries || 1;
     const passType = customer.passType || (totalEntries > 1 ? "bulk" : "single");
-    const members =
-        Array.isArray(customer.members) && customer.members.length > 0
-            ? customer.members
-            : [customer.name];
+    const members = Array.isArray(customer.members) ? customer.members : [];
     return { passType, totalEntries, members };
 };
 
@@ -518,7 +515,7 @@ const verifyCustomerQr = async (req, res) => {
             members,
             message:
                 passType === "bulk"
-                    ? `Valid unused bulk pass for ${totalEntries} members. Verify member names for entry.`
+                    ? `Valid unused bulk pass for ${customer.name} (${totalEntries} Entries). Ready for entry.`
                     : "Valid unused pass. Ready for entry.",
             customer
         });
@@ -592,7 +589,7 @@ const scanCustomerQr = async (req, res) => {
                 members,
                 message:
                     passType === "bulk"
-                        ? `First scan verified. Bulk Pass for ${claimedCustomer.name} (${totalEntries} Members) — Entry Granted!`
+                        ? `First scan verified. Bulk Pass for ${claimedCustomer.name} (${totalEntries} Entries) — Entry Granted!`
                         : `First scan verified. Welcome ${claimedCustomer.name} — Entry Granted!`,
                 customer: claimedCustomer
             });

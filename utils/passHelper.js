@@ -1,32 +1,28 @@
 const MAX_BULK_ENTRIES = 500;
 
 /**
- * Extracts & trims member names from an array of strings or { name } objects
+ * Extracts & trims optional member names (ignores blank entries; never required)
  */
-const extractCleanMemberNames = (rawMembers) => {
+const extractOptionalMemberNames = (rawMembers) => {
     if (!Array.isArray(rawMembers)) {
-        return { error: "members (array of member names) is required" };
+        return [];
     }
 
     const cleaned = [];
-    for (let i = 0; i < rawMembers.length; i++) {
-        const item = rawMembers[i];
+    for (const item of rawMembers) {
         const rawName = typeof item === "object" && item !== null ? item.name : item;
-
-        if (rawName === undefined || rawName === null || !String(rawName).trim()) {
-            return { error: `Member name at position ${i + 1} cannot be empty` };
+        if (rawName !== undefined && rawName !== null && String(rawName).trim()) {
+            cleaned.push(String(rawName).trim());
         }
-        cleaned.push(String(rawName).trim());
     }
-
-    return { members: cleaned };
+    return cleaned;
 };
 
 /**
- * Validates input strictly for the Bulk Pass endpoint:
- * - groupName / name (optional; falls back to 1st member's name)
+ * Validates input for Bulk Pass creation:
+ * - name / groupName (required unless at least 1 member name is provided)
  * - totalEntries / numberOfEntries (required integer >= 1)
- * - members / memberNames (required non-empty array whose length === totalEntries)
+ * - members / memberNames (completely OPTIONAL — not required when booking in bulk)
  */
 const validateBulkPassInput = (body = {}) => {
     const rawTotal =
@@ -46,22 +42,17 @@ const validateBulkPassInput = (body = {}) => {
     }
 
     const rawMembers = body.members ?? body.memberNames ?? body.names;
-    const { members, error } = extractCleanMemberNames(rawMembers);
-    if (error) {
-        return { error };
-    }
+    const members = extractOptionalMemberNames(rawMembers);
 
-    if (members.length !== totalEntries) {
-        return {
-            error: `Please provide all ${totalEntries} member names (received ${members.length})`
-        };
-    }
-
-    const rawLeadName = body.groupName ?? body.name;
+    const rawLeadName = body.leadName ?? body.name ?? body.groupName;
     const name =
         rawLeadName && String(rawLeadName).trim()
             ? String(rawLeadName).trim()
-            : members[0];
+            : members[0] || "";
+
+    if (!name) {
+        return { error: "Customer or group name is required" };
+    }
 
     return {
         name,
@@ -72,13 +63,14 @@ const validateBulkPassInput = (body = {}) => {
 };
 
 /**
- * Validates input for general POST /api/customers (supports standard single { name } OR bulk payload)
+ * Validates input for general POST /api/customers (supports standard single { name } OR bulk { name, totalEntries })
  */
 const validateSingleOrBulkInput = (body = {}) => {
     const hasBulkFields =
         body.totalEntries !== undefined ||
         body.numberOfEntries !== undefined ||
         body.entriesCount !== undefined ||
+        body.count !== undefined ||
         Array.isArray(body.members) ||
         Array.isArray(body.memberNames);
 
@@ -86,17 +78,17 @@ const validateSingleOrBulkInput = (body = {}) => {
         return validateBulkPassInput(body);
     }
 
-    const { name } = body;
-    if (!name || !String(name).trim()) {
+    const rawName = body.leadName ?? body.name ?? body.groupName;
+    if (!rawName || !String(rawName).trim()) {
         return { error: "Customer name is required" };
     }
 
-    const trimmedName = String(name).trim();
+    const trimmedName = String(rawName).trim();
     return {
         name: trimmedName,
         passType: "single",
         totalEntries: 1,
-        members: [trimmedName]
+        members: []
     };
 };
 
@@ -110,10 +102,7 @@ const formatCustomerUiPayload = (customer) => ({
     customerId: customer.customerId,
     passType: customer.passType || (customer.totalEntries > 1 ? "bulk" : "single"),
     totalEntries: customer.totalEntries || 1,
-    members:
-        Array.isArray(customer.members) && customer.members.length > 0
-            ? customer.members
-            : [customer.name],
+    members: Array.isArray(customer.members) ? customer.members : [],
     qrCodeImage: customer.qrCodeImage,
     isScanned: customer.isScanned,
     scannedAt: customer.scannedAt,

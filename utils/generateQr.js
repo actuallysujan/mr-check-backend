@@ -47,20 +47,21 @@ const generateCustomerQr = async (CustomerModel) => {
 };
 
 /**
- * Builds ready-to-send share payload (1 QR + alphanumeric Ticket ID + member details for bulk passes)
+ * Builds ready-to-send share payload (1 QR + alphanumeric Ticket ID + entry count)
  */
 const buildSharePayload = (customer, ticketId) => {
     const totalEntries = customer.totalEntries || 1;
     const passType = customer.passType || (totalEntries > 1 ? "bulk" : "single");
-    const members =
-        Array.isArray(customer.members) && customer.members.length > 0
-            ? customer.members
-            : [customer.name];
+    const members = Array.isArray(customer.members) ? customer.members : [];
 
     let shareText;
     if (passType === "bulk" || totalEntries > 1) {
-        const numberedMembers = members.map((m, idx) => `${idx + 1}. ${m}`).join("\n");
-        shareText = `Hello ${customer.name},\nHere is your Bulk Entry Pass (${totalEntries} Members).\nCustomer ID: ${customer.customerId}\nTicket ID: ${ticketId}\nMembers:\n${numberedMembers}\nPlease show this QR code at entry.`;
+        if (members.length > 0) {
+            const numberedMembers = members.map((m, idx) => `${idx + 1}. ${m}`).join("\n");
+            shareText = `Hello ${customer.name},\nHere is your Bulk Entry Pass (${totalEntries} Entries).\nCustomer ID: ${customer.customerId}\nTicket ID: ${ticketId}\nMembers:\n${numberedMembers}\nPlease show this QR code at entry.`;
+        } else {
+            shareText = `Hello ${customer.name},\nHere is your Bulk Entry Pass (${totalEntries} Entries).\nCustomer ID: ${customer.customerId}\nTicket ID: ${ticketId}\nPlease show this QR code at entry.`;
+        }
     } else {
         shareText = `Hello ${customer.name},\nHere is your entry pass.\nCustomer ID: ${customer.customerId}\nTicket ID: ${ticketId}\nPlease show this QR code at entry.`;
     }

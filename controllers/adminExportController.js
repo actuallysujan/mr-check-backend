@@ -305,11 +305,11 @@ const exportCustomersExcel = async (req, res) => {
         for (const c of customers) {
             const totalEntries = c.totalEntries || 1;
             const isBulk = c.passType === "bulk" || totalEntries > 1;
-            const memberArr =
-                Array.isArray(c.members) && c.members.length > 0 ? c.members : [c.name];
-            const formattedMembers = isBulk
-                ? memberArr.map((m, idx) => `${idx + 1}. ${m}`).join(", ")
-                : memberArr[0];
+            const memberArr = Array.isArray(c.members) ? c.members : [];
+            const formattedMembers =
+                memberArr.length > 0
+                    ? memberArr.map((m, idx) => `${idx + 1}. ${m}`).join(", ")
+                    : "-";
 
             const creator = resolveActorDetails(c.createdBy, c.createdByAdmin);
             const scanner = c.isScanned
