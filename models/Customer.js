@@ -24,6 +24,12 @@ const customerSchema = new mongoose.Schema(
             unique: true,
             index: true
         },
+        category: {
+            type: String,
+            enum: ["VIP", "Couple", "Stag"],
+            required: [true, "Ticket category (VIP, Couple, or Stag) is required"],
+            index: true
+        },
         passType: {
             type: String,
             enum: ["single", "bulk"],

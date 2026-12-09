@@ -2,7 +2,10 @@ const mongoose = require("mongoose");
 const Admin = require("../models/Admin");
 const Staff = require("../models/Staff");
 const Customer = require("../models/Customer");
-const { aggregateHeadcountStats } = require("../utils/passHelper");
+const {
+    normalizeTicketCategory,
+    aggregateHeadcountStats
+} = require("../utils/passHelper");
 
 // POST /api/admin/staff (All Admins — create staff account)
 const createStaff = async (req, res) => {
@@ -201,7 +204,7 @@ const deleteStaff = async (req, res) => {
 const getCustomersByStaff = async (req, res) => {
     try {
         const { staffId } = req.params;
-        const { status, passType, search, sort, includeQrImage } = req.query;
+        const { status, category, passType, search, sort, includeQrImage } = req.query;
 
         if (!mongoose.Types.ObjectId.isValid(staffId)) {
             return res.status(400).json({
@@ -224,6 +227,13 @@ const getCustomersByStaff = async (req, res) => {
             filter.isScanned = false;
         } else if (status === "scanned") {
             filter.isScanned = true;
+        }
+
+        if (category) {
+            const normCat = normalizeTicketCategory(category);
+            if (normCat) {
+                filter.category = normCat;
+            }
         }
 
         if (passType === "bulk") {

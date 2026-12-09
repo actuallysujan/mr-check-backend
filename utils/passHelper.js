@@ -1,5 +1,22 @@
 const MAX_BULK_ENTRIES = 500;
 
+const CATEGORY_MAP = {
+    vip: "VIP",
+    couple: "Couple",
+    stag: "Stag"
+};
+
+/**
+ * Normalizes ticket category input (case-insensitive) to "VIP", "Couple", or "Stag"
+ */
+const normalizeTicketCategory = (rawCategory) => {
+    if (rawCategory === undefined || rawCategory === null || !String(rawCategory).trim()) {
+        return null;
+    }
+    const key = String(rawCategory).trim().toLowerCase();
+    return CATEGORY_MAP[key] || null;
+};
+
 /**
  * Extracts & trims optional member names (ignores blank entries; never required)
  */
@@ -20,11 +37,17 @@ const extractOptionalMemberNames = (rawMembers) => {
 
 /**
  * Validates input for Bulk Pass creation:
- * - name / groupName (required unless at least 1 member name is provided)
+ * - leadName / name / groupName (required)
+ * - category / ticketCategory (required: VIP, Couple, or Stag)
  * - totalEntries / numberOfEntries (required integer >= 1)
- * - members / memberNames (completely OPTIONAL — not required when booking in bulk)
+ * - members / memberNames (optional)
  */
 const validateBulkPassInput = (body = {}) => {
+    const category = normalizeTicketCategory(body.category ?? body.ticketCategory);
+    if (!category) {
+        return { error: "Valid ticket category is required (VIP, Couple, or Stag)" };
+    }
+
     const rawTotal =
         body.totalEntries ?? body.numberOfEntries ?? body.entriesCount ?? body.count;
 
@@ -51,11 +74,12 @@ const validateBulkPassInput = (body = {}) => {
             : members[0] || "";
 
     if (!name) {
-        return { error: "Customer or group name is required" };
+        return { error: "Customer or group lead name is required" };
     }
 
     return {
         name,
+        category,
         passType: totalEntries > 1 ? "bulk" : "single",
         totalEntries,
         members
@@ -63,7 +87,7 @@ const validateBulkPassInput = (body = {}) => {
 };
 
 /**
- * Validates input for general POST /api/customers (supports standard single { name } OR bulk { name, totalEntries })
+ * Validates input for general POST /api/customers (supports standard single { name, category } OR bulk)
  */
 const validateSingleOrBulkInput = (body = {}) => {
     const hasBulkFields =
@@ -78,6 +102,11 @@ const validateSingleOrBulkInput = (body = {}) => {
         return validateBulkPassInput(body);
     }
 
+    const category = normalizeTicketCategory(body.category ?? body.ticketCategory);
+    if (!category) {
+        return { error: "Valid ticket category is required (VIP, Couple, or Stag)" };
+    }
+
     const rawName = body.leadName ?? body.name ?? body.groupName;
     if (!rawName || !String(rawName).trim()) {
         return { error: "Customer name is required" };
@@ -86,6 +115,7 @@ const validateSingleOrBulkInput = (body = {}) => {
     const trimmedName = String(rawName).trim();
     return {
         name: trimmedName,
+        category,
         passType: "single",
         totalEntries: 1,
         members: []
@@ -100,6 +130,7 @@ const formatCustomerUiPayload = (customer) => ({
     serialNumber: customer.serialNumber,
     name: customer.name,
     customerId: customer.customerId,
+    category: customer.category || "Stag",
     passType: customer.passType || (customer.totalEntries > 1 ? "bulk" : "single"),
     totalEntries: customer.totalEntries || 1,
     members: Array.isArray(customer.members) ? customer.members : [],
@@ -111,7 +142,7 @@ const formatCustomerUiPayload = (customer) => ({
 });
 
 /**
- * Aggregates headcount (sum of totalEntries) and bulk pass count
+ * Aggregates headcount (sum of totalEntries), bulk pass count, and VIP/Couple/Stag breakdown
  */
 const aggregateHeadcountStats = async (CustomerModel, matchFilter = {}) => {
     const [result] = await CustomerModel.aggregate([
@@ -137,6 +168,15 @@ const aggregateHeadcountStats = async (CustomerModel, matchFilter = {}) => {
                         ]
                     }
                 },
+                vipPasses: {
+                    $sum: { $cond: [{ $eq: ["$category", "VIP"] }, 1, 0] }
+                },
+                couplePasses: {
+                    $sum: { $cond: [{ $eq: ["$category", "Couple"] }, 1, 0] }
+                },
+                stagPasses: {
+                    $sum: { $cond: [{ $eq: ["$category", "Stag"] }, 1, 0] }
+                },
                 totalHeadcount: { $sum: { $ifNull: ["$totalEntries", 1] } },
                 enteredHeadcount: {
                     $sum: {
@@ -157,6 +197,9 @@ const aggregateHeadcountStats = async (CustomerModel, matchFilter = {}) => {
             pendingPasses: 0,
             enteredPasses: 0,
             bulkPassesCount: 0,
+            vipPasses: 0,
+            couplePasses: 0,
+            stagPasses: 0,
             totalHeadcount: 0,
             pendingHeadcount: 0,
             enteredHeadcount: 0
@@ -168,6 +211,9 @@ const aggregateHeadcountStats = async (CustomerModel, matchFilter = {}) => {
         pendingPasses: result.totalPasses - result.enteredPasses,
         enteredPasses: result.enteredPasses,
         bulkPassesCount: result.bulkPassesCount,
+        vipPasses: result.vipPasses,
+        couplePasses: result.couplePasses,
+        stagPasses: result.stagPasses,
         totalHeadcount: result.totalHeadcount,
         pendingHeadcount: result.totalHeadcount - result.enteredHeadcount,
         enteredHeadcount: result.enteredHeadcount
@@ -175,6 +221,7 @@ const aggregateHeadcountStats = async (CustomerModel, matchFilter = {}) => {
 };
 
 module.exports = {
+    normalizeTicketCategory,
     validateBulkPassInput,
     validateSingleOrBulkInput,
     formatCustomerUiPayload,

@@ -1,5 +1,9 @@
 const crypto = require("crypto");
-const QRCode = require("qrcode");
+const {
+    EVENT_BRAND_NAME,
+    renderBrandedQrPngBuffer,
+    renderBrandedQrDataUrl
+} = require("./qrRenderer");
 
 const ALPHANUMERIC_CHARS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
@@ -24,9 +28,10 @@ const createRandomAlphanumericTicketId = (length = 10) => {
 };
 
 /**
- * Generates a guaranteed-unique alphanumeric ticketId and encodes it into ONE QR image
+ * Generates a guaranteed-unique alphanumeric ticketId and renders a branded
+ * WYSHNAVI EVENTS + VIP/COUPLE/STAG center-badged scannable QR image
  */
-const generateCustomerQr = async (CustomerModel) => {
+const generateCustomerQr = async (CustomerModel, category = "Stag") => {
     let ticketId = createRandomAlphanumericTicketId(10);
 
     if (CustomerModel) {
@@ -36,39 +41,37 @@ const generateCustomerQr = async (CustomerModel) => {
     }
 
     const qrToken = ticketId;
-
-    const qrCodeImage = await QRCode.toDataURL(qrToken, {
-        errorCorrectionLevel: "M",
-        margin: 2,
-        width: 360
-    });
+    const qrCodeImage = renderBrandedQrDataUrl(qrToken, category);
 
     return { ticketId, qrToken, qrCodeImage };
 };
 
 /**
- * Builds ready-to-send share payload (1 QR + alphanumeric Ticket ID + entry count)
+ * Builds ready-to-send share payload with WYSHNAVI EVENTS + Ticket Category + Ticket ID + QR
  */
 const buildSharePayload = (customer, ticketId) => {
     const totalEntries = customer.totalEntries || 1;
     const passType = customer.passType || (totalEntries > 1 ? "bulk" : "single");
+    const category = customer.category || "Stag";
     const members = Array.isArray(customer.members) ? customer.members : [];
 
     let shareText;
     if (passType === "bulk" || totalEntries > 1) {
         if (members.length > 0) {
             const numberedMembers = members.map((m, idx) => `${idx + 1}. ${m}`).join("\n");
-            shareText = `Hello ${customer.name},\nHere is your Bulk Entry Pass (${totalEntries} Entries).\nCustomer ID: ${customer.customerId}\nTicket ID: ${ticketId}\nMembers:\n${numberedMembers}\nPlease show this QR code at entry.`;
+            shareText = `*${EVENT_BRAND_NAME}*\nHello ${customer.name},\nHere is your Bulk Entry Pass (${totalEntries} Entries).\nCustomer ID: ${customer.customerId}\nCategory: ${category}\nTicket ID: ${ticketId}\nMembers:\n${numberedMembers}\nPlease show this QR code at entry.`;
         } else {
-            shareText = `Hello ${customer.name},\nHere is your Bulk Entry Pass (${totalEntries} Entries).\nCustomer ID: ${customer.customerId}\nTicket ID: ${ticketId}\nPlease show this QR code at entry.`;
+            shareText = `*${EVENT_BRAND_NAME}*\nHello ${customer.name},\nHere is your Bulk Entry Pass (${totalEntries} Entries).\nCustomer ID: ${customer.customerId}\nCategory: ${category}\nTicket ID: ${ticketId}\nPlease show this QR code at entry.`;
         }
     } else {
-        shareText = `Hello ${customer.name},\nHere is your entry pass.\nCustomer ID: ${customer.customerId}\nTicket ID: ${ticketId}\nPlease show this QR code at entry.`;
+        shareText = `*${EVENT_BRAND_NAME}*\nHello ${customer.name},\nHere is your entry pass.\nCustomer ID: ${customer.customerId}\nCategory: ${category}\nTicket ID: ${ticketId}\nPlease show this QR code at entry.`;
     }
 
     return {
+        eventName: EVENT_BRAND_NAME,
         customerName: customer.name,
         customerId: customer.customerId,
+        category,
         passType,
         totalEntries,
         members,
@@ -79,7 +82,9 @@ const buildSharePayload = (customer, ticketId) => {
 };
 
 module.exports = {
+    EVENT_BRAND_NAME,
     formatCustomerId,
     generateCustomerQr,
+    renderBrandedQrPngBuffer,
     buildSharePayload
 };

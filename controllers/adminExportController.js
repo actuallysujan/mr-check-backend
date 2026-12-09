@@ -3,7 +3,10 @@ const mongoose = require("mongoose");
 const Admin = require("../models/Admin");
 const Staff = require("../models/Staff");
 const Customer = require("../models/Customer");
-const { aggregateHeadcountStats } = require("../utils/passHelper");
+const {
+    normalizeTicketCategory,
+    aggregateHeadcountStats
+} = require("../utils/passHelper");
 
 const formatDateIST = (dateValue) => {
     if (!dateValue) return "-";
@@ -42,13 +45,21 @@ const resolveActorDetails = (staffDoc, adminDoc) => {
 };
 
 const buildExportFilter = (query = {}) => {
-    const { status, passType, staffId, scannedByStaffId, fromDate, toDate } = query;
+    const { status, category, passType, staffId, scannedByStaffId, fromDate, toDate } =
+        query;
     const filter = {};
 
     if (status === "pending") {
         filter.isScanned = false;
     } else if (status === "scanned") {
         filter.isScanned = true;
+    }
+
+    if (category) {
+        const normCat = normalizeTicketCategory(category);
+        if (normCat) {
+            filter.category = normCat;
+        }
     }
 
     if (passType === "bulk") {
@@ -282,6 +293,7 @@ const exportCustomersExcel = async (req, res) => {
             { header: "S.No", key: "serialNumber", width: 8 },
             { header: "Customer ID", key: "customerId", width: 15 },
             { header: "Customer / Group Name", key: "name", width: 26 },
+            { header: "Ticket Category", key: "category", width: 16 },
             { header: "Pass Type", key: "passType", width: 12 },
             { header: "No. of Entries", key: "totalEntries", width: 15 },
             { header: "Member Names", key: "members", width: 42 },
@@ -320,6 +332,7 @@ const exportCustomersExcel = async (req, res) => {
                 serialNumber: c.serialNumber,
                 customerId: c.customerId,
                 name: c.name,
+                category: c.category || "-",
                 passType: isBulk ? "Bulk" : "Single",
                 totalEntries,
                 members: formattedMembers,
@@ -362,7 +375,7 @@ const exportCustomersExcel = async (req, res) => {
 
         customerSheet.autoFilter = {
             from: "A1",
-            to: "O1"
+            to: "P1"
         };
 
         // ====================================================================
@@ -417,6 +430,9 @@ const exportCustomersExcel = async (req, res) => {
             { metric: "Export Generated At (IST)", value: formatDateIST(new Date()) },
             { metric: "Exported By (Super Admin)", value: req.admin.email },
             { metric: "Total Passes (QRs)", value: headcount.totalPasses },
+            { metric: "VIP Passes", value: headcount.vipPasses },
+            { metric: "Couple Passes", value: headcount.couplePasses },
+            { metric: "Stag Passes", value: headcount.stagPasses },
             { metric: "Single Passes", value: headcount.totalPasses - headcount.bulkPassesCount },
             { metric: "Bulk Group Passes", value: headcount.bulkPassesCount },
             { metric: "Passes Entered (Scanned)", value: headcount.enteredPasses },

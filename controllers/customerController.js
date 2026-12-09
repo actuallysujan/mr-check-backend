@@ -1,14 +1,15 @@
 const mongoose = require("mongoose");
-const QRCode = require("qrcode");
 const Counter = require("../models/Counter");
 const Customer = require("../models/Customer");
 const Staff = require("../models/Staff");
 const {
     formatCustomerId,
     generateCustomerQr,
+    renderBrandedQrPngBuffer,
     buildSharePayload
 } = require("../utils/generateQr");
 const {
+    normalizeTicketCategory,
     validateBulkPassInput,
     validateSingleOrBulkInput,
     formatCustomerUiPayload,
@@ -90,6 +91,9 @@ const getDashboardStats = async (req, res) => {
                     pendingEntry: headcount.pendingPasses,
                     entered: headcount.enteredPasses,
                     bulkPassesCount: headcount.bulkPassesCount,
+                    vipPasses: headcount.vipPasses,
+                    couplePasses: headcount.couplePasses,
+                    stagPasses: headcount.stagPasses,
                     totalHeadcount: headcount.totalHeadcount,
                     pendingHeadcount: headcount.pendingHeadcount,
                     enteredHeadcount: headcount.enteredHeadcount,
@@ -113,6 +117,9 @@ const getDashboardStats = async (req, res) => {
                 pendingEntry: headcount.pendingPasses,
                 entered: headcount.enteredPasses,
                 bulkPassesCount: headcount.bulkPassesCount,
+                vipPasses: headcount.vipPasses,
+                couplePasses: headcount.couplePasses,
+                stagPasses: headcount.stagPasses,
                 totalHeadcount: headcount.totalHeadcount,
                 pendingHeadcount: headcount.pendingHeadcount,
                 enteredHeadcount: headcount.enteredHeadcount,
@@ -130,7 +137,7 @@ const getDashboardStats = async (req, res) => {
 };
 
 // POST /api/customers
-// Supports single pass { name } (and also accepts bulk fields if sent here)
+// Body: { name, category: "VIP" | "Couple" | "Stag" } (also supports bulk fields)
 const createCustomer = async (req, res) => {
     try {
         const parsed = validateSingleOrBulkInput(req.body);
@@ -151,12 +158,16 @@ const createCustomer = async (req, res) => {
 
         const seq = await Counter.getNextSequence("customer_seq");
         const customerId = formatCustomerId(seq);
-        const { ticketId, qrToken, qrCodeImage } = await generateCustomerQr(Customer);
+        const { ticketId, qrToken, qrCodeImage } = await generateCustomerQr(
+            Customer,
+            parsed.category
+        );
 
         const customer = await Customer.create({
             serialNumber: seq,
             name: parsed.name,
             customerId,
+            category: parsed.category,
             passType: parsed.passType,
             totalEntries: parsed.totalEntries,
             members: parsed.members,
@@ -171,8 +182,8 @@ const createCustomer = async (req, res) => {
             success: true,
             message:
                 parsed.passType === "bulk"
-                    ? `Bulk pass for ${parsed.totalEntries} members created and QR generated successfully`
-                    : "Customer pass created and QR generated successfully",
+                    ? `Bulk ${parsed.category} pass for ${parsed.totalEntries} entries created and QR generated successfully`
+                    : `${parsed.category} pass created and QR generated successfully`,
             customer: formatCustomerUiPayload(customer),
             share: buildSharePayload(customer, ticketId)
         });
@@ -186,8 +197,7 @@ const createCustomer = async (req, res) => {
 };
 
 // POST /api/customers/bulk
-// Dedicated Bulk Pass API for BOTH Staff & Admin:
-// Body: { groupName (optional), totalEntries: 10, members: ["Name 1", ..., "Name 10"] }
+// Body: { leadName / name, category: "VIP" | "Couple" | "Stag", totalEntries: 10 }
 const createBulkCustomerPass = async (req, res) => {
     try {
         const parsed = validateBulkPassInput(req.body);
@@ -208,12 +218,16 @@ const createBulkCustomerPass = async (req, res) => {
 
         const seq = await Counter.getNextSequence("customer_seq");
         const customerId = formatCustomerId(seq);
-        const { ticketId, qrToken, qrCodeImage } = await generateCustomerQr(Customer);
+        const { ticketId, qrToken, qrCodeImage } = await generateCustomerQr(
+            Customer,
+            parsed.category
+        );
 
         const customer = await Customer.create({
             serialNumber: seq,
             name: parsed.name,
             customerId,
+            category: parsed.category,
             passType: parsed.totalEntries > 1 ? "bulk" : "single",
             totalEntries: parsed.totalEntries,
             members: parsed.members,
@@ -226,7 +240,7 @@ const createBulkCustomerPass = async (req, res) => {
 
         return res.status(201).json({
             success: true,
-            message: `Bulk QR pass created for ${parsed.totalEntries} member(s) successfully`,
+            message: `Bulk ${parsed.category} QR pass created for ${parsed.totalEntries} entries successfully`,
             customer: formatCustomerUiPayload(customer),
             share: buildSharePayload(customer, ticketId)
         });
@@ -270,11 +284,20 @@ const getCustomerSharePayload = async (req, res) => {
 };
 
 // GET /api/customers
-// Optional filters: ?status=pending|scanned & ?passType=single|bulk & ?search=... & ?includeQrImage=false
+// Optional filters: ?status=pending|scanned & ?category=VIP|Couple|Stag & ?passType=single|bulk & ?search=...
 const getCustomers = async (req, res) => {
     try {
-        const { status, passType, search, sort, includeQrImage, page, limit, staffId } =
-            req.query;
+        const {
+            status,
+            category,
+            passType,
+            search,
+            sort,
+            includeQrImage,
+            page,
+            limit,
+            staffId
+        } = req.query;
         const filter = {};
         const baseStatsFilter = {};
 
@@ -292,8 +315,18 @@ const getCustomers = async (req, res) => {
             filter.isScanned = true;
         }
 
+        if (category) {
+            const normCat = normalizeTicketCategory(category);
+            if (normCat) {
+                filter.category = normCat;
+            }
+        }
+
         if (passType === "bulk") {
-            filter.$and = [...(filter.$and || []), { $or: [{ passType: "bulk" }, { totalEntries: { $gt: 1 } }] }];
+            filter.$and = [
+                ...(filter.$and || []),
+                { $or: [{ passType: "bulk" }, { totalEntries: { $gt: 1 } }] }
+            ];
         } else if (passType === "single") {
             filter.$and = [
                 ...(filter.$and || []),
@@ -345,6 +378,9 @@ const getCustomers = async (req, res) => {
                 pendingEntry: headcount.pendingPasses,
                 entered: headcount.enteredPasses,
                 bulkPassesCount: headcount.bulkPassesCount,
+                vipPasses: headcount.vipPasses,
+                couplePasses: headcount.couplePasses,
+                stagPasses: headcount.stagPasses,
                 totalHeadcount: headcount.totalHeadcount,
                 pendingHeadcount: headcount.pendingHeadcount,
                 enteredHeadcount: headcount.enteredHeadcount
@@ -402,7 +438,9 @@ const getCustomerQrPng = async (req, res) => {
             query.createdBy = req.staff._id;
         }
 
-        const customer = await Customer.findOne(query).select("+qrToken customerId");
+        const customer = await Customer.findOne(query).select(
+            "+qrToken customerId category"
+        );
 
         if (!customer) {
             return res.status(404).json({
@@ -411,16 +449,15 @@ const getCustomerQrPng = async (req, res) => {
             });
         }
 
-        const pngBuffer = await QRCode.toBuffer(customer.qrToken, {
-            errorCorrectionLevel: "M",
-            margin: 2,
-            width: 400
-        });
+        const pngBuffer = renderBrandedQrPngBuffer(
+            customer.qrToken,
+            customer.category || "Stag"
+        );
 
         res.setHeader("Content-Type", "image/png");
         res.setHeader(
             "Content-Disposition",
-            `inline; filename="${customer.customerId}-qr.png"`
+            `inline; filename="${customer.customerId}-${(customer.category || "Stag").toLowerCase()}-qr.png"`
         );
         return res.status(200).send(pngBuffer);
     } catch (error) {
@@ -453,8 +490,9 @@ const buildTicketScanMatchQuery = (rawInput) => {
 const extractPassEntrySummary = (customer) => {
     const totalEntries = customer.totalEntries || 1;
     const passType = customer.passType || (totalEntries > 1 ? "bulk" : "single");
+    const category = customer.category || "Stag";
     const members = Array.isArray(customer.members) ? customer.members : [];
-    return { passType, totalEntries, members };
+    return { category, passType, totalEntries, members };
 };
 
 // POST /api/customers/verify
@@ -485,7 +523,8 @@ const verifyCustomerQr = async (req, res) => {
             });
         }
 
-        const { passType, totalEntries, members } = extractPassEntrySummary(customer);
+        const { category, passType, totalEntries, members } =
+            extractPassEntrySummary(customer);
 
         if (customer.isScanned) {
             return res.status(200).json({
@@ -493,13 +532,14 @@ const verifyCustomerQr = async (req, res) => {
                 status: "ALREADY_SCANNED",
                 entryAllowed: false,
                 isFirstScan: false,
+                category,
                 passType,
                 totalEntries,
                 members,
                 message:
                     passType === "bulk"
-                        ? `This bulk pass (${totalEntries} members) has already been used.`
-                        : "This QR pass has already been used.",
+                        ? `This ${category} bulk pass (${totalEntries} entries) has already been used.`
+                        : `This ${category} pass has already been used.`,
                 scannedAt: customer.scannedAt,
                 customer
             });
@@ -510,13 +550,14 @@ const verifyCustomerQr = async (req, res) => {
             status: "VALID_UNUSED",
             entryAllowed: true,
             isFirstScan: true,
+            category,
             passType,
             totalEntries,
             members,
             message:
                 passType === "bulk"
-                    ? `Valid unused bulk pass for ${customer.name} (${totalEntries} Entries). Ready for entry.`
-                    : "Valid unused pass. Ready for entry.",
+                    ? `Valid unused ${category} bulk pass for ${customer.name} (${totalEntries} Entries). Ready for entry.`
+                    : `Valid unused ${category} pass for ${customer.name}. Ready for entry.`,
             customer
         });
     } catch (error) {
@@ -531,9 +572,6 @@ const verifyCustomerQr = async (req, res) => {
 };
 
 // POST /api/customers/scan
-// One-time scan for both Single & Bulk group passes:
-// - 1st scan: marks entire pass (all N members) entered & returns totalEntries + all member names
-// - 2nd+ scan: rejects as ALREADY_SCANNED
 const scanCustomerQr = async (req, res) => {
     try {
         const rawInput = req.body.ticketId || req.body.qrToken || req.body.code;
@@ -576,7 +614,7 @@ const scanCustomerQr = async (req, res) => {
             .populate("createdBy", "name email");
 
         if (claimedCustomer) {
-            const { passType, totalEntries, members } =
+            const { category, passType, totalEntries, members } =
                 extractPassEntrySummary(claimedCustomer);
 
             return res.status(200).json({
@@ -584,13 +622,14 @@ const scanCustomerQr = async (req, res) => {
                 status: "ENTRY_GRANTED",
                 entryAllowed: true,
                 isFirstScan: true,
+                category,
                 passType,
                 totalEntries,
                 members,
                 message:
                     passType === "bulk"
-                        ? `First scan verified. Bulk Pass for ${claimedCustomer.name} (${totalEntries} Entries) — Entry Granted!`
-                        : `First scan verified. Welcome ${claimedCustomer.name} — Entry Granted!`,
+                        ? `First scan verified. ${category} Bulk Pass for ${claimedCustomer.name} (${totalEntries} Entries) — Entry Granted!`
+                        : `First scan verified. Welcome ${claimedCustomer.name} (${category}) — Entry Granted!`,
                 customer: claimedCustomer
             });
         }
@@ -600,7 +639,7 @@ const scanCustomerQr = async (req, res) => {
             .populate("scannedBy", "name email")
             .populate("createdBy", "name email");
 
-        const { passType, totalEntries, members } =
+        const { category, passType, totalEntries, members } =
             extractPassEntrySummary(alreadyScannedCustomer);
 
         return res.status(409).json({
@@ -608,13 +647,14 @@ const scanCustomerQr = async (req, res) => {
             status: "ALREADY_SCANNED",
             entryAllowed: false,
             isFirstScan: false,
+            category,
             passType,
             totalEntries,
             members,
             message:
                 passType === "bulk"
-                    ? `Bulk pass (${totalEntries} members) has already been scanned earlier. Entry Denied!`
-                    : "QR pass has already been scanned earlier. Entry Denied!",
+                    ? `${category} bulk pass (${totalEntries} entries) has already been scanned earlier. Entry Denied!`
+                    : `${category} QR pass has already been scanned earlier. Entry Denied!`,
             scannedAt: alreadyScannedCustomer.scannedAt,
             customer: alreadyScannedCustomer
         });

@@ -8,6 +8,7 @@ const {
     buildSharePayload
 } = require("../utils/generateQr");
 const {
+    normalizeTicketCategory,
     validateBulkPassInput,
     validateSingleOrBulkInput,
     formatCustomerUiPayload,
@@ -33,11 +34,20 @@ const verifyOptionalStaffId = async (staffId) => {
     return { assignedStaffId: staffExists._id };
 };
 
-// GET /api/admin/customers (All Admins — filter by ?staffId=...&status=pending|scanned&passType=single|bulk&search=...)
+// GET /api/admin/customers
 const getAllCustomersAdmin = async (req, res) => {
     try {
-        const { staffId, status, passType, search, sort, includeQrImage, page, limit } =
-            req.query;
+        const {
+            staffId,
+            status,
+            category,
+            passType,
+            search,
+            sort,
+            includeQrImage,
+            page,
+            limit
+        } = req.query;
         const filter = {};
         const baseStatsFilter = {};
 
@@ -57,6 +67,13 @@ const getAllCustomersAdmin = async (req, res) => {
             filter.isScanned = false;
         } else if (status === "scanned") {
             filter.isScanned = true;
+        }
+
+        if (category) {
+            const normCat = normalizeTicketCategory(category);
+            if (normCat) {
+                filter.category = normCat;
+            }
         }
 
         if (passType === "bulk") {
@@ -117,6 +134,9 @@ const getAllCustomersAdmin = async (req, res) => {
                 pendingEntry: headcount.pendingPasses,
                 entered: headcount.enteredPasses,
                 bulkPassesCount: headcount.bulkPassesCount,
+                vipPasses: headcount.vipPasses,
+                couplePasses: headcount.couplePasses,
+                stagPasses: headcount.stagPasses,
                 totalHeadcount: headcount.totalHeadcount,
                 pendingHeadcount: headcount.pendingHeadcount,
                 enteredHeadcount: headcount.enteredHeadcount
@@ -134,7 +154,7 @@ const getAllCustomersAdmin = async (req, res) => {
     }
 };
 
-// POST /api/admin/customers (All Admins — create single or bulk customer pass, optionally under staffId)
+// POST /api/admin/customers
 const createCustomerAdmin = async (req, res) => {
     try {
         const parsed = validateSingleOrBulkInput(req.body);
@@ -157,12 +177,16 @@ const createCustomerAdmin = async (req, res) => {
 
         const seq = await Counter.getNextSequence("customer_seq");
         const customerId = formatCustomerId(seq);
-        const { ticketId, qrToken, qrCodeImage } = await generateCustomerQr(Customer);
+        const { ticketId, qrToken, qrCodeImage } = await generateCustomerQr(
+            Customer,
+            parsed.category
+        );
 
         const customer = await Customer.create({
             serialNumber: seq,
             name: parsed.name,
             customerId,
+            category: parsed.category,
             passType: parsed.passType,
             totalEntries: parsed.totalEntries,
             members: parsed.members,
@@ -177,8 +201,8 @@ const createCustomerAdmin = async (req, res) => {
             success: true,
             message:
                 parsed.passType === "bulk"
-                    ? `Bulk pass for ${parsed.totalEntries} members created successfully`
-                    : "Customer pass created successfully",
+                    ? `Bulk ${parsed.category} pass for ${parsed.totalEntries} entries created successfully`
+                    : `${parsed.category} pass created successfully`,
             customer: formatCustomerUiPayload(customer),
             share: buildSharePayload(customer, ticketId)
         });
@@ -191,7 +215,7 @@ const createCustomerAdmin = async (req, res) => {
     }
 };
 
-// POST /api/admin/customers/bulk (All Admins — dedicated bulk QR pass creation)
+// POST /api/admin/customers/bulk
 const createBulkCustomerAdmin = async (req, res) => {
     try {
         const parsed = validateBulkPassInput(req.body);
@@ -214,12 +238,16 @@ const createBulkCustomerAdmin = async (req, res) => {
 
         const seq = await Counter.getNextSequence("customer_seq");
         const customerId = formatCustomerId(seq);
-        const { ticketId, qrToken, qrCodeImage } = await generateCustomerQr(Customer);
+        const { ticketId, qrToken, qrCodeImage } = await generateCustomerQr(
+            Customer,
+            parsed.category
+        );
 
         const customer = await Customer.create({
             serialNumber: seq,
             name: parsed.name,
             customerId,
+            category: parsed.category,
             passType: parsed.totalEntries > 1 ? "bulk" : "single",
             totalEntries: parsed.totalEntries,
             members: parsed.members,
@@ -232,7 +260,7 @@ const createBulkCustomerAdmin = async (req, res) => {
 
         return res.status(201).json({
             success: true,
-            message: `Bulk QR pass created for ${parsed.totalEntries} member(s) successfully`,
+            message: `Bulk ${parsed.category} QR pass created for ${parsed.totalEntries} entries successfully`,
             customer: formatCustomerUiPayload(customer),
             share: buildSharePayload(customer, ticketId)
         });
@@ -245,7 +273,7 @@ const createBulkCustomerAdmin = async (req, res) => {
     }
 };
 
-// DELETE /api/admin/customers/:id (All Admins)
+// DELETE /api/admin/customers/:id
 const deleteCustomerAdmin = async (req, res) => {
     try {
         const deleted = await Customer.findOneAndDelete(
