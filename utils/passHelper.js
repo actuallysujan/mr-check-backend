@@ -49,8 +49,10 @@ const resolveCategoryAndTier = (body = {}, isBulkContext = false) => {
     const cleanedCat = String(rawCat)
         .trim()
         .toLowerCase()
-        .replace(/[-_/]+/g, " ")
-        .replace(/\s+/g, " ");
+        .replace(/^category\s*:\s*/i, "")
+        .replace(/[-_/()]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
 
     const combined =
         rawTier && cleanedCat && !cleanedCat.startsWith(rawTier)
@@ -69,13 +71,28 @@ const resolveCategoryAndTier = (body = {}, isBulkContext = false) => {
         "silver bulk": { tier: "Silver", category: "Silver Bulk", isBulk: true },
         "normal bulk": { tier: "Silver", category: "Silver Bulk", isBulk: true },
         "silver normal bulk": { tier: "Silver", category: "Silver Bulk", isBulk: true },
+        "silver group bulk": { tier: "Silver", category: "Silver Bulk", isBulk: true },
 
         "vip stag": { tier: "VIP", category: "VIP Stag", isBulk: false },
         "vip couple": { tier: "VIP", category: "VIP Couple", isBulk: false },
-        "vip bulk": { tier: "VIP", category: "VIP Bulk", isBulk: true }
+        "vip bulk": { tier: "VIP", category: "VIP Bulk", isBulk: true },
+        "vip group bulk": { tier: "VIP", category: "VIP Bulk", isBulk: true },
+
+        // Backwards-compatible shorthand aliases
+        stag: { tier: "Silver", category: "Silver Stag", isBulk: false },
+        couple: { tier: "Silver", category: "Silver Couple", isBulk: false },
+        vip: { tier: "VIP", category: "VIP Stag", isBulk: false }
     };
 
     if (DIRECT_MAP[combined]) {
+        if (isBulkContext) {
+            const tier = DIRECT_MAP[combined].tier;
+            return {
+                tier,
+                category: tier === "VIP" ? "VIP Bulk" : "Silver Bulk",
+                isBulk: true
+            };
+        }
         return DIRECT_MAP[combined];
     }
 
