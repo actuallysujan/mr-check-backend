@@ -3,7 +3,7 @@ const { PNG } = require("pngjs");
 
 const EVENT_BRAND_NAME = "WYSHNAVI EVENTS";
 
-// Crisp 5x7 uppercase bitmap glyphs for zero-dependency cross-platform text rendering
+// Crisp 5x7 uppercase bitmap glyphs for zero-dependency cross-platform rendering
 const GLYPHS_5X7 = {
     A: ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
     B: ["11110", "10001", "10001", "11110", "10001", "10001", "11110"],
@@ -47,36 +47,130 @@ const GLYPHS_5X7 = {
     " ": ["00000", "00000", "00000", "00000", "00000", "00000", "00000"]
 };
 
-const CATEGORY_THEMES = {
-    VIP: {
-        label: "VIP",
-        footerText: "VIP ENTRY PASS",
-        badgeBg: [180, 125, 18],      // Rich Gold
-        badgeBorder: [24, 24, 27],    // Royal Black border
+// 6 Distinct Color Themes for Silver (Stag, Couple, N Entries) & VIP (Stag, Couple, N Entries)
+const VARIANT_THEMES = {
+    "Silver Stag": {
+        badgeBg: [71, 85, 105],       // Metallic Cool Silver-Slate
+        badgeBorder: [30, 41, 59],
         badgeText: [255, 255, 255],
-        headerBg: [20, 20, 24],
-        accentLine: [217, 164, 32],
-        footerBg: [180, 125, 18]
+        headerBg: [30, 41, 59],
+        accentLine: [148, 163, 184],  // Bright Silver Accent
+        footerBg: [71, 85, 105],
+        qrColor: [15, 23, 42]
     },
-    Couple: {
-        label: "COUPLE",
-        footerText: "COUPLE ENTRY PASS",
-        badgeBg: [190, 24, 93],       // Deep Rose / Crimson
-        badgeBorder: [131, 24, 67],
+    "Silver Couple": {
+        badgeBg: [13, 148, 136],      // Rich Teal / Aqua-Silver
+        badgeBorder: [17, 94, 89],
         badgeText: [255, 255, 255],
-        headerBg: [24, 24, 35],
-        accentLine: [225, 29, 116],
-        footerBg: [190, 24, 93]
+        headerBg: [19, 46, 53],
+        accentLine: [45, 212, 191],
+        footerBg: [13, 148, 136],
+        qrColor: [15, 23, 42]
     },
-    Stag: {
-        label: "STAG",
-        footerText: "STAG ENTRY PASS",
-        badgeBg: [30, 64, 175],       // Deep Royal Blue / Indigo
-        badgeBorder: [23, 37, 84],
+    "Silver Bulk": {
+        badgeBg: [109, 40, 217],      // Royal Violet-Silver
+        badgeBorder: [76, 29, 149],
         badgeText: [255, 255, 255],
-        headerBg: [15, 23, 42],
-        accentLine: [59, 130, 246],
-        footerBg: [30, 64, 175]
+        headerBg: [36, 20, 68],
+        accentLine: [167, 139, 250],
+        footerBg: [109, 40, 217],
+        qrColor: [24, 16, 48]
+    },
+    "VIP Stag": {
+        badgeBg: [180, 120, 12],      // Luxury Royal Gold
+        badgeBorder: [20, 20, 24],
+        badgeText: [255, 255, 255],
+        headerBg: [18, 18, 22],
+        accentLine: [245, 158, 11],   // Bright Gold Accent
+        footerBg: [180, 120, 12],
+        qrColor: [18, 18, 22]
+    },
+    "VIP Couple": {
+        badgeBg: [190, 18, 60],       // Luxe Ruby Crimson & Gold
+        badgeBorder: [136, 19, 55],
+        badgeText: [255, 255, 255],
+        headerBg: [28, 16, 24],
+        accentLine: [251, 191, 36],   // Gold Accent Trim
+        footerBg: [190, 18, 60],
+        qrColor: [28, 16, 24]
+    },
+    "VIP Bulk": {
+        badgeBg: [21, 128, 61],       // Prestige Emerald & Gold
+        badgeBorder: [20, 83, 45],
+        badgeText: [255, 255, 255],
+        headerBg: [16, 32, 24],
+        accentLine: [250, 204, 21],   // Bright Gold Accent Trim
+        footerBg: [21, 128, 61],
+        qrColor: [16, 32, 24]
+    }
+};
+
+/**
+ * Resolves theme, 2-line QR center badge text, and bottom banner text.
+ * Never writes "BULK" — instead shows "SILVER - 3 ENTRIES", "VIP - 5 ENTRIES", etc.
+ */
+const resolveQrVisualSpec = (category = "Silver Stag", totalEntries = 1) => {
+    const entriesNum = Math.max(1, Number(totalEntries) || 1);
+    const entryWord = entriesNum === 1 ? "1 ENTRY" : `${entriesNum} ENTRIES`;
+
+    let canonical = category;
+    // Backwards-compatible mapping for any legacy 3-category records
+    if (category === "VIP") canonical = entriesNum > 1 ? "VIP Bulk" : "VIP Stag";
+    if (category === "Couple") canonical = "Silver Couple";
+    if (category === "Stag") canonical = entriesNum > 1 ? "Silver Bulk" : "Silver Stag";
+
+    const theme = VARIANT_THEMES[canonical] || VARIANT_THEMES["Silver Stag"];
+
+    switch (canonical) {
+        case "Silver Stag":
+            return {
+                theme,
+                line1: "SILVER",
+                line2: "STAG",
+                footerText: "SILVER STAG"
+            };
+        case "Silver Couple":
+            return {
+                theme,
+                line1: "SILVER",
+                line2: "COUPLE",
+                footerText: "SILVER COUPLE"
+            };
+        case "Silver Bulk":
+            return {
+                theme,
+                line1: "SILVER",
+                line2: entryWord,
+                footerText: `SILVER - ${entryWord}`
+            };
+        case "VIP Stag":
+            return {
+                theme,
+                line1: "VIP",
+                line2: "STAG",
+                footerText: "VIP STAG"
+            };
+        case "VIP Couple":
+            return {
+                theme,
+                line1: "VIP",
+                line2: "COUPLE",
+                footerText: "VIP COUPLE"
+            };
+        case "VIP Bulk":
+            return {
+                theme,
+                line1: "VIP",
+                line2: entryWord,
+                footerText: `VIP - ${entryWord}`
+            };
+        default:
+            return {
+                theme,
+                line1: "SILVER",
+                line2: "STAG",
+                footerText: "SILVER STAG"
+            };
     }
 };
 
@@ -155,33 +249,40 @@ const drawCenteredText = (png, text, centerX, topY, scale, rgb, letterSpacing = 
 /**
  * Generates a branded PNG buffer with:
  * - Top header: WYSHNAVI EVENTS
- * - High-EC (Level H = 30%) Version-5 QR code with wide quiet zone
- * - Center category badge on the QR (VIP / COUPLE / STAG) sized safely (<8% of modules) so 100% of scanners read it immediately
- * - Bottom category pass banner
+ * - High-EC (Level H = 30% recovery) Version-6 QR code (41x41 modules) for generous center badge headroom
+ * - Compact 2-line center badge (e.g. SILVER / STAG, VIP / COUPLE, SILVER / 5 ENTRIES, VIP / 3 ENTRIES)
+ * - Bottom footer banner with matching distinct color
  */
-const renderBrandedQrPngBuffer = (qrToken, category = "Stag") => {
-    const theme = CATEGORY_THEMES[category] || CATEGORY_THEMES.Stag;
+const renderBrandedQrPngBuffer = (
+    qrToken,
+    category = "Silver Stag",
+    totalEntries = 1
+) => {
+    const { theme, line1, line2, footerText } = resolveQrVisualSpec(
+        category,
+        totalEntries
+    );
 
-    // Version 5 (37x37 modules) + Level H (30% error recovery) guarantees large margin for center badge
+    // Version 6 (41x41 = 1,681 modules) + Level H (30% error recovery) gives huge safety margin
     const qr = QRCode.create(qrToken, {
         errorCorrectionLevel: "H",
-        version: 5
+        version: 6
     });
 
-    const moduleCount = qr.modules.size; // 37
-    const moduleScale = 9;               // 37 * 9 = 333px
+    const moduleCount = qr.modules.size; // 41
+    const moduleScale = 9;               // 41 * 9 = 369px
     const quietModules = 4;              // 36px quiet zone on every side
-    const qrAreaWidth = (moduleCount + quietModules * 2) * moduleScale; // 405px
+    const qrAreaWidth = (moduleCount + quietModules * 2) * moduleScale; // 441px
 
-    const headerHeight = 52;
+    const headerHeight = 54;
     const accentHeight = 4;
-    const footerHeight = 40;
+    const footerHeight = 44;
     const totalWidth = qrAreaWidth;
     const totalHeight = headerHeight + accentHeight + qrAreaWidth + footerHeight;
 
     const png = new PNG({ width: totalWidth, height: totalHeight });
 
-    // 1. White background (including full QR quiet zone)
+    // 1. Pure white background + quiet zone
     fillRect(png, 0, 0, totalWidth, totalHeight, [255, 255, 255]);
 
     // 2. Top Header: WYSHNAVI EVENTS
@@ -210,30 +311,32 @@ const renderBrandedQrPngBuffer = (qrToken, category = "Stag") => {
                     qrOriginY + r * moduleScale,
                     moduleScale,
                     moduleScale,
-                    [15, 23, 42]
+                    theme.qrColor
                 );
             }
         }
     }
 
-    // 4. Center Category Badge on QR (VIP / COUPLE / STAG)
-    // Kept compact (~98px x 36px max on a 333pxx333px Level-H QR = ~3.2% area, well within 30% EC!)
-    const badgeTextScale = theme.label.length <= 4 ? 3 : 2;
-    const badgeLetterSpacing = theme.label.length <= 4 ? 3 : 2;
-    const textW = measureTextWidth(theme.label, badgeTextScale, badgeLetterSpacing);
-    const textH = 7 * badgeTextScale;
+    // 4. Compact 2-Line Center Badge on QR (covers <6% of QR modules vs 30% Level-H capacity)
+    const textScale = 2;
+    const letterSpacing = 2;
+    const lineH = 7 * textScale; // 14px
+    const lineGap = 5;
+    const w1 = measureTextWidth(line1, textScale, letterSpacing);
+    const w2 = measureTextWidth(line2, textScale, letterSpacing);
+    const maxTextW = Math.max(w1, w2);
 
-    const innerPadX = theme.label.length <= 4 ? 14 : 11;
-    const innerPadY = theme.label.length <= 4 ? 8 : 8;
-    const badgeW = textW + innerPadX * 2;
-    const badgeH = textH + innerPadY * 2;
+    const innerPadX = 11;
+    const innerPadY = 7;
+    const badgeW = maxTextW + innerPadX * 2;
+    const badgeH = lineH * 2 + lineGap + innerPadY * 2; // 47px
     const whiteHalo = 4;
     const borderThickness = 2;
 
     const qrCenterX = qrOriginX + (moduleCount * moduleScale) / 2;
     const qrCenterY = qrOriginY + (moduleCount * moduleScale) / 2;
 
-    // White halo ring separating QR modules from badge
+    // White halo ring around badge
     fillRoundedRect(
         png,
         qrCenterX - badgeW / 2 - borderThickness - whiteHalo,
@@ -244,7 +347,7 @@ const renderBrandedQrPngBuffer = (qrToken, category = "Stag") => {
         [255, 255, 255]
     );
 
-    // Outer badge border
+    // Badge border
     fillRoundedRect(
         png,
         qrCenterX - badgeW / 2 - borderThickness,
@@ -255,7 +358,7 @@ const renderBrandedQrPngBuffer = (qrToken, category = "Stag") => {
         theme.badgeBorder
     );
 
-    // Inner colored badge fill
+    // Badge colored background
     fillRoundedRect(
         png,
         qrCenterX - badgeW / 2,
@@ -266,23 +369,33 @@ const renderBrandedQrPngBuffer = (qrToken, category = "Stag") => {
         theme.badgeBg
     );
 
-    // Crisp category label centered inside badge
+    // Line 1 (SILVER / VIP) & Line 2 (STAG / COUPLE / 5 ENTRIES)
+    const blockTopY = Math.round(qrCenterY - (lineH * 2 + lineGap) / 2);
     drawCenteredText(
         png,
-        theme.label,
+        line1,
         qrCenterX,
-        Math.round(qrCenterY - textH / 2),
-        badgeTextScale,
+        blockTopY,
+        textScale,
         theme.badgeText,
-        badgeLetterSpacing
+        letterSpacing
+    );
+    drawCenteredText(
+        png,
+        line2,
+        qrCenterX,
+        blockTopY + lineH + lineGap,
+        textScale,
+        theme.badgeText,
+        letterSpacing
     );
 
-    // 5. Bottom Footer Banner: VIP / COUPLE / STAG ENTRY PASS
+    // 5. Bottom Footer Banner (e.g. SILVER STAG / VIP COUPLE / SILVER - 5 ENTRIES / VIP - 3 ENTRIES)
     const footerTopY = headerHeight + accentHeight + qrAreaWidth;
     fillRect(png, 0, footerTopY, totalWidth, footerHeight, theme.footerBg);
     drawCenteredText(
         png,
-        theme.footerText,
+        footerText,
         totalWidth / 2,
         footerTopY + Math.round((footerHeight - 7 * 2) / 2),
         2,
@@ -293,13 +406,18 @@ const renderBrandedQrPngBuffer = (qrToken, category = "Stag") => {
     return PNG.sync.write(png);
 };
 
-const renderBrandedQrDataUrl = (qrToken, category = "Stag") => {
-    const buffer = renderBrandedQrPngBuffer(qrToken, category);
+const renderBrandedQrDataUrl = (
+    qrToken,
+    category = "Silver Stag",
+    totalEntries = 1
+) => {
+    const buffer = renderBrandedQrPngBuffer(qrToken, category, totalEntries);
     return `data:image/png;base64,${buffer.toString("base64")}`;
 };
 
 module.exports = {
     EVENT_BRAND_NAME,
+    resolveQrVisualSpec,
     renderBrandedQrPngBuffer,
     renderBrandedQrDataUrl
 };

@@ -4,7 +4,9 @@ const Admin = require("../models/Admin");
 const Staff = require("../models/Staff");
 const Customer = require("../models/Customer");
 const {
-    normalizeTicketCategory,
+    formatCategoryDisplayLabel,
+    inferTierFromCategory,
+    buildCategoryQueryFilter,
     aggregateHeadcountStats
 } = require("../utils/passHelper");
 
@@ -45,21 +47,13 @@ const resolveActorDetails = (staffDoc, adminDoc) => {
 };
 
 const buildExportFilter = (query = {}) => {
-    const { status, category, passType, staffId, scannedByStaffId, fromDate, toDate } =
-        query;
-    const filter = {};
+    const { status, passType, staffId, scannedByStaffId, fromDate, toDate } = query;
+    const filter = { ...buildCategoryQueryFilter(query) };
 
     if (status === "pending") {
         filter.isScanned = false;
     } else if (status === "scanned") {
         filter.isScanned = true;
-    }
-
-    if (category) {
-        const normCat = normalizeTicketCategory(category);
-        if (normCat) {
-            filter.category = normCat;
-        }
     }
 
     if (passType === "bulk") {
@@ -293,8 +287,8 @@ const exportCustomersExcel = async (req, res) => {
             { header: "S.No", key: "serialNumber", width: 8 },
             { header: "Customer ID", key: "customerId", width: 15 },
             { header: "Customer / Group Name", key: "name", width: 26 },
-            { header: "Ticket Category", key: "category", width: 16 },
-            { header: "Pass Type", key: "passType", width: 12 },
+            { header: "Tier", key: "tier", width: 12 },
+            { header: "Ticket Category", key: "category", width: 22 },
             { header: "No. of Entries", key: "totalEntries", width: 15 },
             { header: "Member Names", key: "members", width: 42 },
             { header: "Entry Status", key: "status", width: 15 },
@@ -332,8 +326,8 @@ const exportCustomersExcel = async (req, res) => {
                 serialNumber: c.serialNumber,
                 customerId: c.customerId,
                 name: c.name,
-                category: c.category || "-",
-                passType: isBulk ? "Bulk" : "Single",
+                tier: c.tier || inferTierFromCategory(c.category),
+                category: formatCategoryDisplayLabel(c.category, totalEntries),
                 totalEntries,
                 members: formattedMembers,
                 status: c.isScanned ? "Entered" : "Pending",
@@ -360,7 +354,8 @@ const exportCustomersExcel = async (req, res) => {
                 serialNumber: "",
                 customerId: "TOTAL",
                 name: `${headcount.totalPasses} Passes`,
-                passType: "",
+                tier: "",
+                category: "",
                 totalEntries: headcount.totalHeadcount,
                 members: `Entered: ${headcount.enteredHeadcount} | Pending: ${headcount.pendingHeadcount}`,
                 status: ""
@@ -430,9 +425,12 @@ const exportCustomersExcel = async (req, res) => {
             { metric: "Export Generated At (IST)", value: formatDateIST(new Date()) },
             { metric: "Exported By (Super Admin)", value: req.admin.email },
             { metric: "Total Passes (QRs)", value: headcount.totalPasses },
-            { metric: "VIP Passes", value: headcount.vipPasses },
-            { metric: "Couple Passes", value: headcount.couplePasses },
-            { metric: "Stag Passes", value: headcount.stagPasses },
+            { metric: "Silver Stag Passes", value: headcount.silverStagPasses },
+            { metric: "Silver Couple Passes", value: headcount.silverCouplePasses },
+            { metric: "Silver Multi-Entry Passes", value: headcount.silverBulkPasses },
+            { metric: "VIP Stag Passes", value: headcount.vipStagPasses },
+            { metric: "VIP Couple Passes", value: headcount.vipCouplePasses },
+            { metric: "VIP Multi-Entry Passes", value: headcount.vipBulkPasses },
             { metric: "Single Passes", value: headcount.totalPasses - headcount.bulkPassesCount },
             { metric: "Bulk Group Passes", value: headcount.bulkPassesCount },
             { metric: "Passes Entered (Scanned)", value: headcount.enteredPasses },

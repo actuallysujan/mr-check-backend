@@ -8,7 +8,9 @@ const {
     buildSharePayload
 } = require("../utils/generateQr");
 const {
-    normalizeTicketCategory,
+    formatCategoryDisplayLabel,
+    inferTierFromCategory,
+    buildCategoryQueryFilter,
     validateBulkPassInput,
     validateSingleOrBulkInput,
     formatCustomerUiPayload,
@@ -34,21 +36,21 @@ const verifyOptionalStaffId = async (staffId) => {
     return { assignedStaffId: staffExists._id };
 };
 
+const attachCategoryLabel = (doc) => {
+    const obj = typeof doc.toJSON === "function" ? doc.toJSON() : { ...doc };
+    const totalEntries = obj.totalEntries || 1;
+    const category = obj.category || "Silver Stag";
+    obj.tier = obj.tier || inferTierFromCategory(category);
+    obj.categoryLabel = formatCategoryDisplayLabel(category, totalEntries);
+    return obj;
+};
+
 // GET /api/admin/customers
 const getAllCustomersAdmin = async (req, res) => {
     try {
-        const {
-            staffId,
-            status,
-            category,
-            passType,
-            search,
-            sort,
-            includeQrImage,
-            page,
-            limit
-        } = req.query;
-        const filter = {};
+        const { staffId, status, passType, search, sort, includeQrImage, page, limit } =
+            req.query;
+        const filter = { ...buildCategoryQueryFilter(req.query) };
         const baseStatsFilter = {};
 
         if (staffId) {
@@ -67,13 +69,6 @@ const getAllCustomersAdmin = async (req, res) => {
             filter.isScanned = false;
         } else if (status === "scanned") {
             filter.isScanned = true;
-        }
-
-        if (category) {
-            const normCat = normalizeTicketCategory(category);
-            if (normCat) {
-                filter.category = normCat;
-            }
         }
 
         if (passType === "bulk") {
@@ -134,16 +129,21 @@ const getAllCustomersAdmin = async (req, res) => {
                 pendingEntry: headcount.pendingPasses,
                 entered: headcount.enteredPasses,
                 bulkPassesCount: headcount.bulkPassesCount,
+                silverPasses: headcount.silverPasses,
                 vipPasses: headcount.vipPasses,
-                couplePasses: headcount.couplePasses,
-                stagPasses: headcount.stagPasses,
+                silverStagPasses: headcount.silverStagPasses,
+                silverCouplePasses: headcount.silverCouplePasses,
+                silverBulkPasses: headcount.silverBulkPasses,
+                vipStagPasses: headcount.vipStagPasses,
+                vipCouplePasses: headcount.vipCouplePasses,
+                vipBulkPasses: headcount.vipBulkPasses,
                 totalHeadcount: headcount.totalHeadcount,
                 pendingHeadcount: headcount.pendingHeadcount,
                 enteredHeadcount: headcount.enteredHeadcount
             },
             ...(pagination ? { pagination } : {}),
             count: customers.length,
-            customers
+            customers: customers.map(attachCategoryLabel)
         });
     } catch (error) {
         return res.status(500).json({
@@ -179,13 +179,15 @@ const createCustomerAdmin = async (req, res) => {
         const customerId = formatCustomerId(seq);
         const { ticketId, qrToken, qrCodeImage } = await generateCustomerQr(
             Customer,
-            parsed.category
+            parsed.category,
+            parsed.totalEntries
         );
 
         const customer = await Customer.create({
             serialNumber: seq,
             name: parsed.name,
             customerId,
+            tier: parsed.tier,
             category: parsed.category,
             passType: parsed.passType,
             totalEntries: parsed.totalEntries,
@@ -199,10 +201,7 @@ const createCustomerAdmin = async (req, res) => {
 
         return res.status(201).json({
             success: true,
-            message:
-                parsed.passType === "bulk"
-                    ? `Bulk ${parsed.category} pass for ${parsed.totalEntries} entries created successfully`
-                    : `${parsed.category} pass created successfully`,
+            message: `${parsed.categoryLabel} pass created successfully`,
             customer: formatCustomerUiPayload(customer),
             share: buildSharePayload(customer, ticketId)
         });
@@ -240,15 +239,17 @@ const createBulkCustomerAdmin = async (req, res) => {
         const customerId = formatCustomerId(seq);
         const { ticketId, qrToken, qrCodeImage } = await generateCustomerQr(
             Customer,
-            parsed.category
+            parsed.category,
+            parsed.totalEntries
         );
 
         const customer = await Customer.create({
             serialNumber: seq,
             name: parsed.name,
             customerId,
+            tier: parsed.tier,
             category: parsed.category,
-            passType: parsed.totalEntries > 1 ? "bulk" : "single",
+            passType: "bulk",
             totalEntries: parsed.totalEntries,
             members: parsed.members,
             ticketId,
@@ -260,7 +261,7 @@ const createBulkCustomerAdmin = async (req, res) => {
 
         return res.status(201).json({
             success: true,
-            message: `Bulk ${parsed.category} QR pass created for ${parsed.totalEntries} entries successfully`,
+            message: `${parsed.categoryLabel} QR pass created successfully`,
             customer: formatCustomerUiPayload(customer),
             share: buildSharePayload(customer, ticketId)
         });

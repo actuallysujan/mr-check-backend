@@ -3,7 +3,9 @@ const Admin = require("../models/Admin");
 const Staff = require("../models/Staff");
 const Customer = require("../models/Customer");
 const {
-    normalizeTicketCategory,
+    formatCategoryDisplayLabel,
+    inferTierFromCategory,
+    buildCategoryQueryFilter,
     aggregateHeadcountStats
 } = require("../utils/passHelper");
 
@@ -204,7 +206,7 @@ const deleteStaff = async (req, res) => {
 const getCustomersByStaff = async (req, res) => {
     try {
         const { staffId } = req.params;
-        const { status, category, passType, search, sort, includeQrImage } = req.query;
+        const { status, passType, search, sort, includeQrImage } = req.query;
 
         if (!mongoose.Types.ObjectId.isValid(staffId)) {
             return res.status(400).json({
@@ -221,19 +223,15 @@ const getCustomersByStaff = async (req, res) => {
             });
         }
 
-        const filter = { createdBy: staff._id };
+        const filter = {
+            createdBy: staff._id,
+            ...buildCategoryQueryFilter(req.query)
+        };
 
         if (status === "pending") {
             filter.isScanned = false;
         } else if (status === "scanned") {
             filter.isScanned = true;
-        }
-
-        if (category) {
-            const normCat = normalizeTicketCategory(category);
-            if (normCat) {
-                filter.category = normCat;
-            }
         }
 
         if (passType === "bulk") {
@@ -281,12 +279,27 @@ const getCustomersByStaff = async (req, res) => {
                 pendingEntry: headcount.pendingPasses,
                 entered: headcount.enteredPasses,
                 bulkPassesCount: headcount.bulkPassesCount,
+                silverPasses: headcount.silverPasses,
+                vipPasses: headcount.vipPasses,
+                silverStagPasses: headcount.silverStagPasses,
+                silverCouplePasses: headcount.silverCouplePasses,
+                silverBulkPasses: headcount.silverBulkPasses,
+                vipStagPasses: headcount.vipStagPasses,
+                vipCouplePasses: headcount.vipCouplePasses,
+                vipBulkPasses: headcount.vipBulkPasses,
                 totalHeadcount: headcount.totalHeadcount,
                 pendingHeadcount: headcount.pendingHeadcount,
                 enteredHeadcount: headcount.enteredHeadcount
             },
             count: customers.length,
-            customers
+            customers: customers.map((doc) => {
+                const obj = typeof doc.toJSON === "function" ? doc.toJSON() : { ...doc };
+                const totalEntries = obj.totalEntries || 1;
+                const category = obj.category || "Silver Stag";
+                obj.tier = obj.tier || inferTierFromCategory(category);
+                obj.categoryLabel = formatCategoryDisplayLabel(category, totalEntries);
+                return obj;
+            })
         });
     } catch (error) {
         return res.status(500).json({

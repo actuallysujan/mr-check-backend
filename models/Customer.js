@@ -24,10 +24,27 @@ const customerSchema = new mongoose.Schema(
             unique: true,
             index: true
         },
+        tier: {
+            type: String,
+            enum: ["Silver", "VIP"],
+            default: "Silver",
+            index: true
+        },
         category: {
             type: String,
-            enum: ["VIP", "Couple", "Stag"],
-            required: [true, "Ticket category (VIP, Couple, or Stag) is required"],
+            enum: [
+                "Silver Stag",
+                "Silver Couple",
+                "Silver Bulk",
+                "VIP Stag",
+                "VIP Couple",
+                "VIP Bulk",
+                // Legacy values kept valid for backwards compatibility with older passes
+                "VIP",
+                "Couple",
+                "Stag"
+            ],
+            required: [true, "Ticket category is required"],
             index: true
         },
         passType: {
@@ -46,9 +63,6 @@ const customerSchema = new mongoose.Schema(
             type: [String],
             default: []
         },
-        // Unique alphanumeric Ticket ID (e.g. TKT-9K4X7M2P8R)
-        // Excluded by default from Admin & Staff UI list queries (select: false);
-        // Explicitly included ONLY when sharing the QR pass to the customer.
         ticketId: {
             type: String,
             required: true,

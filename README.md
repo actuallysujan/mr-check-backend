@@ -94,22 +94,23 @@ ADMIN_PASSWORD=admin123
 *(Requires `Authorization: Bearer <staff_jwt>` — Admin token also accepted)*
 
 - **`GET /api/customers/next-ids`** — Preview next sequential Customer ID (`{ nextSerialNumber: 1, nextCustomerId: "CUST-0001" }`). `ticketId` is hidden.
-- **`POST /api/customers`** — Create single customer pass (`{ "name": "Customer Name", "category": "VIP" | "Couple" | "Stag" }`).
-  - Renders a branded **`WYSHNAVI EVENTS`** QR image with a centered **`VIP` / `COUPLE` / `STAG`** badge on the QR (using Level-H 30% error correction for 100% instant scanning).
-  - `customer` object (for UI): `{ id, serialNumber, name, customerId, category, passType, totalEntries, members, qrCodeImage, isScanned, scannedAt, createdAt }` (no `ticketId` on UI).
-  - `share` object (to send to customer with QR): `{ eventName: "WYSHNAVI EVENTS", customerName, customerId, category, passType, totalEntries, members, ticketId: "TKT-9K4X7M2P8R", qrCodeImage, shareText }`.
-- **`POST /api/customers/bulk`** — Create **Bulk Group Pass** (works for **both Staff & Admin** — generates **1 single QR** for `N` entries; individual member names are **not** required):
+- **`POST /api/customers`** — Create single customer pass (`{ "name": "Rahul", "category": "Silver Stag" | "Silver Couple" | "VIP Stag" | "VIP Couple" }`).
+  - Also accepts `{ "name": "Rahul", "tier": "Silver" | "VIP", "type": "Stag" | "Couple" }`.
+  - Renders a branded **`WYSHNAVI EVENTS`** QR image with **6 distinct color themes** and a centered 2-line badge (`SILVER / STAG`, `SILVER / COUPLE`, `VIP / STAG`, `VIP / COUPLE`, `SILVER / 3 ENTRIES`, `VIP / 5 ENTRIES` — never writes `"BULK"`).
+  - `customer` object (for UI): `{ id, serialNumber, name, customerId, tier, category, categoryLabel, passType, totalEntries, members, qrCodeImage, isScanned, scannedAt, createdAt }` (no `ticketId` on UI).
+  - `share` object (to send to customer with QR): `{ eventName: "WYSHNAVI EVENTS", customerName, customerId, tier, category, categoryLabel, passType, totalEntries, members, ticketId: "TKT-9K4X7M2P8R", qrCodeImage, shareText }`.
+- **`POST /api/customers/bulk`** — Create **Multi-Entry Group Pass** (works for **both Staff & Admin** — generates **1 single QR** for `N` entries; displays **`SILVER - N ENTRIES`** or **`VIP - N ENTRIES`** on the QR & share message without writing `"Bulk"`):
   - **Body**:
     ```json
     {
       "leadName": "Rahul",
-      "category": "Stag",
-      "totalEntries": 10
+      "category": "Silver Bulk",
+      "totalEntries": 5
     }
     ```
-    *(Accepts `VIP`, `Couple`, or `Stag` case-insensitively via `category` or `ticketCategory`.)*
-- **`GET /api/customers/:id/share`** — Fetch `{ eventName: "WYSHNAVI EVENTS", customerName, customerId, category, passType, totalEntries, members, ticketId, qrCodeImage, shareText }` whenever Staff taps Share.
-- **`GET /api/customers`** — Staff sees **only** passes they created (`?status=pending|scanned&category=VIP|Couple|Stag&passType=single|bulk&search=...&includeQrImage=false`; `ticketId` excluded from UI list).
+    *(Accepts `"Silver Bulk"`, `"Normal Bulk"`, or `"Silver"` for Silver multi-entry, and `"VIP Bulk"` or `"VIP"` for VIP multi-entry.)*
+- **`GET /api/customers/:id/share`** — Fetch `{ eventName: "WYSHNAVI EVENTS", customerName, customerId, tier, category, categoryLabel, passType, totalEntries, members, ticketId, qrCodeImage, shareText }`.
+- **`GET /api/customers`** — Staff sees **only** passes they created (`?status=pending|scanned&tier=Silver|VIP&category=Silver%20Couple&passType=single|bulk&search=...&includeQrImage=false`).
 - **`GET /api/customers/stats`** — Staff's pass & scan counts (`{ total, pendingEntry, entered, addedToday, totalScannedByMe, scannedByMeToday }`).
 - **`GET /api/customers/:id`** — Single customer details + `qrCodeImage` to re-share QR (by `_id` or `CUST-0001`).
 - **`GET /api/customers/:id/qr.png`** — Direct `image/png` QR file stream (`CUST-0001-qr.png`).
